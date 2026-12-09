@@ -1,30 +1,26 @@
 # boids
 
-3D boids flying through the clouds, rendered with an Obra Dinn style dither.
-Bevy 0.20, Rust.
+3D boids aquarium: a fish school in a bounded tank, hunted by sharks,
+rendered with an Obra Dinn style dither. Bevy 0.20, Rust.
 
 ## Controls
 
 | Action | Keyboard / mouse | Gamepad |
 | --- | --- | --- |
-| Steer | Mouse (click to grab pointer) or A/D | Left stick |
-| Speed up | W | Right trigger |
-| Slow down | S | Left trigger |
-| Predator mode | Tab | A (South) |
-| Glide mode | G | Y (North) |
-| Flap (glide mode) | Hold Space | Hold B (East) |
-| Release pointer | Esc | — |
+| Orbit camera | Left-drag | Right stick |
+| Zoom | Mouse wheel | Triggers |
+| Feed | Right-click or F | A (South) |
 
-In predator mode the flock flees you. Tab back and you rejoin it.
-In glide mode you fall: hold the flap key to beat your wings, and
-moving fast enough slows the sink to a glide.
+Right-click drops a pellet where the cursor meets the water surface;
+nearby fish break school to eat it. Sharks chase the nearest fish and
+the school scatters around them.
 
 ## Dev menu
 
-The egui window on the right tunes the sim live: flock size, speeds,
-perception, the three flocking weights, time scale, wind (strength
-and direction), the cloud seed (reseed rolls a fresh procedural sky),
-and the dither look (levels, dither amount, palette presets).
+The egui window tunes the sim live: flock size, speeds, perception,
+the three flocking weights, time scale, orbit distance and camera
+follow, water current (strength and direction), and the dither look
+(levels, dither amount, palette presets).
 
 ## Run
 
@@ -34,9 +30,8 @@ cargo run
 
 ## Layout
 
-- `src/sim.rs` — flocking, player control, glide physics, chase camera
+- `src/sim.rs` — flocking, tank bounds, orbit camera, shark AI
+- `src/food.rs` — pellet dropping, sinking, TTL
 - `src/dither.rs` — post process plugin (Bayer dither + color ramp)
 - `assets/shaders/dither.wesl` — the dither shader
 - `src/menu.rs` — dev menu
-- `src/clouds.rs` — seeded generative cloud field, wind drift
-- `src/sky.rs` — procedural gradient sky sphere

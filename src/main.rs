@@ -1,4 +1,5 @@
 mod dither;
+mod food;
 mod menu;
 mod sim;
 
@@ -16,8 +17,10 @@ fn main() {
             Update,
             (
                 sim::orbit_camera,
+                food::drop_food,
                 sim::flock,
                 sim::shark_ai,
+                food::move_food,
                 sim::move_birds,
                 sim::sync_flock_size,
                 sim::sync_sharks,

@@ -7,15 +7,21 @@ use bevy_egui::EguiContexts;
 use rand::Rng;
 
 use crate::dither::DitherSettings;
+use crate::food;
 
 /// Tank interior half-extents; fish turn before the glass.
-const TANK_HALF: Vec3 = Vec3::new(220.0, 90.0, 140.0);
+pub const TANK_HALF: Vec3 = Vec3::new(220.0, 90.0, 140.0);
 const WALL_MARGIN: f32 = 25.0;
 const WALL_FORCE: f32 = 8.0;
 
 const SEPARATION_RADIUS: f32 = 7.0;
 const FLEE_RADIUS: f32 = 45.0;
 const FLEE_FORCE: f32 = 2.5;
+
+/// Food lure tuning.
+const FEED_SENSE: f32 = 150.0;
+const FEED_PULL: f32 = 2.5;
+const EAT_RADIUS: f32 = 6.0;
 
 const SHARK_COUNT: usize = 2;
 const SHARK_SCALE: f32 = 2.5;
@@ -117,6 +123,7 @@ pub fn setup(
 ) {
     commands.insert_resource(SimSettings::default());
     commands.insert_resource(CameraRig::default());
+    food::init(&mut commands, &mut meshes, &mut materials);
 
     let mesh = meshes.add(Cone::default());
     let material = materials.add(StandardMaterial {
@@ -134,32 +141,30 @@ pub fn setup(
         shark_material,
     });
 
-    let camera = commands
-        .spawn((
-            Camera3d::default(),
-            Camera {
-                // Deep water teal; the dither pass restyles it.
-                clear_color: Color::srgb(0.05, 0.17, 0.24).into(),
-                ..default()
+    commands.spawn((
+        Camera3d::default(),
+        Camera {
+            // Deep water teal; the dither pass restyles it.
+            clear_color: Color::srgb(0.12, 0.34, 0.44).into(),
+            ..default()
+        },
+        Projection::Perspective(PerspectiveProjection {
+            far: 3000.0,
+            ..default()
+        }),
+        // Underwater depth cue.
+        DistanceFog {
+            color: Color::srgb(0.12, 0.34, 0.44),
+            falloff: FogFalloff::Linear {
+                start: 200.0,
+                end: 1100.0,
             },
-            Projection::Perspective(PerspectiveProjection {
-                far: 3000.0,
-                ..default()
-            }),
-            // Underwater depth cue.
-            DistanceFog {
-                color: Color::srgb(0.05, 0.17, 0.24),
-                falloff: FogFalloff::Linear {
-                    start: 200.0,
-                    end: 1100.0,
-                },
-                ..default()
-            },
-            DitherSettings::default(),
-            // Matches the yaw=0 orbit pose: no first-frame lerp jump.
-            Transform::from_xyz(0.0, 0.0, 380.0).looking_at(Vec3::ZERO, Vec3::Y),
-        ))
-        .id();
+            ..default()
+        },
+        DitherSettings::default(),
+        // Matches the yaw=0 orbit pose: no first-frame lerp jump.
+        Transform::from_xyz(0.0, 0.0, 380.0).looking_at(Vec3::ZERO, Vec3::Y),
+    ));
 
     // Glass shell: double-sided blend box around the tank.
     let glass_mesh = meshes.add(Cuboid::default());
@@ -242,7 +247,7 @@ pub fn orbit_camera(
     mut mouse_motion: MessageReader<MouseMotion>,
     mouse: Res<ButtonInput<MouseButton>>,
     mut wheel: MessageReader<bevy::input::mouse::MouseWheel>,
-    mut gamepads: Query<&mut Gamepad>,
+    gamepads: Query<&Gamepad>,
     mut camera: Single<&mut Transform, With<Camera3d>>,
     mut rig: ResMut<CameraRig>,
     settings: Res<SimSettings>,
@@ -269,7 +274,7 @@ pub fn orbit_camera(
     }
 
     let dt = time.delta_secs();
-    for mut gamepad in &mut gamepads {
+    for gamepad in &gamepads {
         let rx = gamepad.get(GamepadAxis::RightStickX).unwrap_or(0.0);
         let ry = gamepad.get(GamepadAxis::RightStickY).unwrap_or(0.0);
         if rx.abs() > DEADZONE {
@@ -304,10 +309,12 @@ pub fn orbit_camera(
         .rotation;
 }
 
-/// Classic separation / alignment / cohesion plus wall avoidance and
-/// shark flee.
+/// Classic separation / alignment / cohesion plus wall avoidance,
+/// shark flee, and food seeking.
 pub fn flock(
+    mut commands: Commands,
     mut q: Query<(Entity, &mut Velocity, &Transform, Option<&Shark>)>,
+    pellets: Query<(Entity, &Transform), With<food::Food>>,
     settings: Res<SimSettings>,
     time: Res<Time>,
 ) {
@@ -322,6 +329,10 @@ pub fn flock(
         }
         snapshot.push((entity, transform.translation, velocity.0));
     }
+    let pellets: Vec<(Entity, Vec3)> = pellets
+        .iter()
+        .map(|(e, t)| (e, t.translation))
+        .collect();
 
     let dt = sim_dt(&time, &settings);
     let current = wind_vector(&settings);
@@ -387,6 +398,23 @@ pub fn flock(
             if dist > 0.0 && dist < FLEE_RADIUS {
                 let urgency = 1.0 - dist / FLEE_RADIUS;
                 steer += away.normalize() * settings.max_speed * FLEE_FORCE * urgency;
+            }
+        }
+
+        // Food lure: the nearest pellet within sense beats school drift.
+        let mut best: Option<(f32, Entity, Vec3)> = None;
+        for &(pellet, pellet_pos) in &pellets {
+            let d = (pellet_pos - pos).length();
+            if d < FEED_SENSE && best.map_or(true, |(bd, _, _)| d < bd) {
+                best = Some((d, pellet, pellet_pos));
+            }
+        }
+        if let Some((d, pellet, pellet_pos)) = best {
+            if d < EAT_RADIUS {
+                commands.entity(pellet).despawn();
+            } else {
+                let desired = (pellet_pos - pos).normalize_or_zero() * settings.max_speed;
+                steer += (desired - velocity.0).clamp_length_max(max_force) * FEED_PULL;
             }
         }
 
