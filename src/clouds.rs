@@ -10,7 +10,7 @@ use crate::sim::{sim_dt, wind_vector, SimSettings};
 
 /// Wrap box side length; clusters recycle around the camera beyond this.
 const SPAN: f32 = 1600.0;
-const PUFFS_PER_CLUSTER: std::ops::Range<usize> = 4..8;
+const PUFFS_PER_CLUSTER: std::ops::Range<usize> = 6..10;
 const CLOUD_ALPHA: f32 = 0.4;
 
 #[derive(Component)]
@@ -64,7 +64,7 @@ pub fn sync_cloud_field(
     }
 
     let mut rng = StdRng::seed_from_u64(settings.cloud_seed as u64);
-    let cluster_count = rng.random_range(36..60);
+    let cluster_count = rng.random_range(110..150);
     for _ in 0..cluster_count {
         let anchor = cluster_center(&mut rng);
         let cluster = commands
