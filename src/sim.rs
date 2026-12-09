@@ -15,7 +15,6 @@ pub const WORLD_RADIUS: f32 = 260.0;
 
 const SEPARATION_RADIUS: f32 = 7.0;
 const FLEE_RADIUS: f32 = 45.0;
-const ANCHOR_LEAD: f32 = 130.0;
 const FLOCK_REST_RADIUS: f32 = 60.0;
 const FLOCK_SPRING: f32 = 6.0;
 const FLOCK_SPRING_MAX: f32 = 150.0;
@@ -64,6 +63,9 @@ pub struct SimSettings {
     pub wind_yaw: f32,
     pub glide: bool,
     pub cloud_seed: u32,
+    /// Anchor distance ahead of the player. Playtest dial: the cloud
+    /// stranded far ahead at the old hardcode of 130.
+    pub flock_lead: f32,
 }
 
 impl Default for SimSettings {
@@ -82,6 +84,7 @@ impl Default for SimSettings {
             wind_yaw: 35.0,
             glide: false,
             cloud_seed: 1337,
+            flock_lead: 80.0,
         }
     }
 }
@@ -372,7 +375,7 @@ pub fn flock(
             // Anchor sits ahead of the player so the flock leads the view.
             let forward = velocity.0.normalize_or_zero();
             player_anchor = Some((
-                transform.translation + forward * ANCHOR_LEAD,
+                transform.translation + forward * settings.flock_lead,
                 velocity.0,
             ));
         }

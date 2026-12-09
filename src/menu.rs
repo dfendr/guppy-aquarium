@@ -35,6 +35,8 @@ pub fn dev_menu(
         ui.add(egui::Slider::new(&mut settings.time_scale, 0.1..=3.0).text("time scale"));
         ui.checkbox(&mut settings.predator, "predator mode (Tab)");
         ui.checkbox(&mut settings.glide, "glide mode (G)");
+        // Playtest dial: cloud stranded far ahead at the old hardcode.
+        ui.add(egui::Slider::new(&mut settings.flock_lead, 0.0..=250.0).text("flock lead"));
 
         ui.separator();
         // Camera dials: play, tune, read the values back to me.
