@@ -1,0 +1,405 @@
+//! The flock: CPU boids sim, player control, chase camera.
+
+use bevy::ecs::message::MessageReader;
+use bevy::input::mouse::MouseMotion;
+use bevy::prelude::*;
+use bevy::window::{CursorGrabMode, CursorOptions};
+use bevy_egui::EguiContexts;
+use rand::Rng;
+
+use crate::dither::DitherSettings;
+
+pub const WORLD_RADIUS: f32 = 260.0;
+
+const SEPARATION_RADIUS: f32 = 7.0;
+const FLEE_RADIUS: f32 = 45.0;
+const FOLLOW_DISTANCE: f32 = 14.0;
+const FOLLOW_HEIGHT: f32 = 5.0;
+const PREDATOR_FOLLOW_DISTANCE: f32 = 24.0;
+const MOUSE_SENSITIVITY: f32 = 0.0022;
+const STICK_SENSITIVITY: f32 = 2.4;
+const DEADZONE: f32 = 0.15;
+const THRUST: f32 = 50.0;
+
+/// Scaled sim step; the menu's time_scale drives slow motion.
+fn sim_dt(time: &Time, settings: &SimSettings) -> f32 {
+    time.delta_secs() * settings.time_scale
+}
+
+#[derive(Resource)]
+pub struct SimSettings {
+    pub flock_size: usize,
+    pub max_speed: f32,
+    pub min_speed: f32,
+    pub perception: f32,
+    pub separation: f32,
+    pub alignment: f32,
+    pub cohesion: f32,
+    pub time_scale: f32,
+    pub predator: bool,
+}
+
+impl Default for SimSettings {
+    fn default() -> Self {
+        Self {
+            flock_size: 300,
+            max_speed: 26.0,
+            min_speed: 10.0,
+            perception: 16.0,
+            separation: 1.6,
+            alignment: 1.0,
+            cohesion: 0.8,
+            time_scale: 1.0,
+            predator: false,
+        }
+    }
+}
+
+#[derive(Component)]
+pub struct Velocity(pub Vec3);
+
+#[derive(Component)]
+pub struct Player;
+
+#[derive(Resource)]
+pub struct BirdAssets {
+    pub mesh: Handle<Mesh>,
+    pub material: Handle<StandardMaterial>,
+}
+
+pub fn setup(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    commands.insert_resource(SimSettings::default());
+
+    let mesh = meshes.add(Cone::default());
+    let material = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.93, 0.93, 0.96),
+        ..default()
+    });
+    let player_material = materials.add(StandardMaterial {
+        base_color: Color::srgb(1.0, 0.55, 0.12),
+        ..default()
+    });
+    commands.insert_resource(BirdAssets {
+        mesh: mesh.clone(),
+        material: material.clone(),
+    });
+
+    commands.spawn((
+        Camera3d::default(),
+        Camera {
+            clear_color: Color::srgb(0.55, 0.68, 0.85).into(),
+            ..default()
+        },
+        DitherSettings::default(),
+        Transform::from_xyz(0.0, 24.0, 70.0).looking_at(Vec3::ZERO, Vec3::Y),
+    ));
+
+    commands.spawn((
+        DirectionalLight {
+            illuminance: 2_500.0,
+            ..default()
+        },
+        Transform::from_rotation(Quat::from_euler(EulerRot::XYZ, -1.0, 0.5, 0.0)),
+    ));
+
+    commands.spawn(AmbientLight {
+        color: Color::srgb(0.65, 0.75, 0.95),
+        brightness: 0.35,
+        ..default()
+    });
+
+    commands.spawn((
+        Mesh3d(mesh),
+        MeshMaterial3d(player_material),
+        Transform {
+            translation: Vec3::new(0.0, 30.0, 0.0),
+            // Bigger than the flock reads as "the one" under the dither.
+            scale: Vec3::splat(1.5),
+            ..default()
+        },
+        Velocity(Vec3::new(20.0, 0.0, 8.0)),
+        Player,
+    ));
+}
+
+/// Reconcile live bird count with the menu slider.
+pub fn sync_flock_size(
+    mut commands: Commands,
+    birds: Query<Entity, (With<Velocity>, Without<Player>)>,
+    settings: Res<SimSettings>,
+    assets: Res<BirdAssets>,
+) {
+    let current = birds.iter().count();
+    let target = settings.flock_size;
+
+    if current < target {
+        for _ in current..target {
+            commands.spawn((
+                Mesh3d(assets.mesh.clone()),
+                MeshMaterial3d(assets.material.clone()),
+                Transform::from_translation(random_position()),
+                Velocity(random_velocity(settings.max_speed)),
+            ));
+        }
+    } else if current > target {
+        let mut removable: Vec<Entity> = birds.iter().collect();
+        removable.reverse();
+        for entity in removable.into_iter().take(current - target) {
+            commands.entity(entity).despawn();
+        }
+    }
+}
+
+/// Mouse (pointer locked) or left stick steers, W/S or triggers set speed,
+/// Tab or South flips between flock member and predator.
+pub fn player_control(
+    mut contexts: EguiContexts,
+    mut mouse_motion: MessageReader<MouseMotion>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut gamepads: Query<&mut Gamepad>,
+    mut cursor: Single<&mut CursorOptions>,
+    camera: Single<&Transform, With<Camera3d>>,
+    mut q: Query<(&mut Velocity, &Transform), With<Player>>,
+    mut settings: ResMut<SimSettings>,
+    time: Res<Time>,
+) {
+    if mouse.just_pressed(MouseButton::Left) {
+        // Don't steal the pointer from the egui menu.
+        let egui_wants = contexts
+            .ctx_mut()
+            .map(|ctx| ctx.egui_wants_pointer_input())
+            .unwrap_or(false);
+        if !egui_wants {
+            cursor.visible = false;
+            cursor.grab_mode = CursorGrabMode::Locked;
+        }
+    }
+    if keys.just_pressed(KeyCode::Escape) {
+        cursor.visible = true;
+        cursor.grab_mode = CursorGrabMode::None;
+    }
+
+    // Drain mouse events but steer only while the pointer is grabbed.
+    let locked = cursor.grab_mode == CursorGrabMode::Locked;
+    let mut yaw = 0.0;
+    let mut pitch = 0.0;
+    for ev in mouse_motion.read() {
+        if locked {
+            yaw -= ev.delta.x * MOUSE_SENSITIVITY;
+            pitch -= ev.delta.y * MOUSE_SENSITIVITY;
+        }
+    }
+
+    let mut throttle = 0.0;
+    let dt = sim_dt(&time, &settings);
+    for gamepad in &mut gamepads {
+        let lx = gamepad.get(GamepadAxis::LeftStickX).unwrap_or(0.0);
+        let ly = gamepad.get(GamepadAxis::LeftStickY).unwrap_or(0.0);
+        if lx.abs() > DEADZONE {
+            yaw -= lx * STICK_SENSITIVITY * dt;
+        }
+        if ly.abs() > DEADZONE {
+            pitch -= ly * STICK_SENSITIVITY * dt;
+        }
+        if let Some(trigger) = gamepad.get(GamepadButton::RightTrigger2) {
+            throttle += trigger;
+        }
+        if let Some(trigger) = gamepad.get(GamepadButton::LeftTrigger2) {
+            throttle -= trigger;
+        }
+        if gamepad.just_pressed(GamepadButton::South) {
+            settings.predator = !settings.predator;
+        }
+    }
+
+    if keys.pressed(KeyCode::KeyW) || keys.pressed(KeyCode::ArrowUp) {
+        throttle += 1.0;
+    }
+    if keys.pressed(KeyCode::KeyS) || keys.pressed(KeyCode::ArrowDown) {
+        throttle -= 1.0;
+    }
+    if keys.pressed(KeyCode::KeyA) || keys.pressed(KeyCode::ArrowLeft) {
+        yaw -= 1.5 * dt;
+    }
+    if keys.pressed(KeyCode::KeyD) || keys.pressed(KeyCode::ArrowRight) {
+        yaw += 1.5 * dt;
+    }
+    if keys.just_pressed(KeyCode::Tab) {
+        settings.predator = !settings.predator;
+    }
+
+    let right = camera.right().as_vec3();
+    for (mut velocity, _) in &mut q {
+        velocity.0 = Quat::from_axis_angle(Vec3::Y, yaw) * velocity.0;
+        velocity.0 = Quat::from_axis_angle(right, pitch) * velocity.0;
+
+        if throttle != 0.0 {
+            let speed = velocity.0.length();
+            let speed =
+                (speed + throttle * THRUST * dt).clamp(settings.min_speed, settings.max_speed);
+            velocity.0 = velocity.0.normalize_or_zero() * speed;
+        }
+
+        if velocity.0.length_squared() < 1e-4 {
+            velocity.0 = Vec3::Z * settings.min_speed;
+        }
+    }
+}
+
+/// Classic separation / alignment / cohesion plus a soft world boundary and
+/// a flee force when predator mode is on.
+pub fn flock(
+    mut q: Query<(Entity, &mut Velocity, &Transform, Option<&Player>)>,
+    settings: Res<SimSettings>,
+    time: Res<Time>,
+) {
+    // Snapshot everyone (player included) so the flock can orbit the player
+    // without conflicting borrows.
+    let mut snapshot: Vec<(Entity, Vec3, Vec3)> = Vec::new();
+    let mut player_pos = None;
+    for (entity, velocity, transform, maybe_player) in q.iter() {
+        if maybe_player.is_some() {
+            player_pos = Some(transform.translation);
+        }
+        snapshot.push((entity, transform.translation, velocity.0));
+    }
+
+    let dt = sim_dt(&time, &settings);
+    let max_force = settings.max_speed * 2.5;
+
+    for (entity, mut velocity, transform, maybe_player) in &mut q {
+        if maybe_player.is_some() {
+            // The player is steered by player_control, not by the flock.
+            continue;
+        }
+        let pos = transform.translation;
+        let mut center = Vec3::ZERO;
+        let mut avg_velocity = Vec3::ZERO;
+        let mut separation = Vec3::ZERO;
+        let mut neighbors = 0;
+
+        for &(other, other_pos, other_velocity) in &snapshot {
+            if other == entity {
+                continue;
+            }
+            let delta = pos - other_pos;
+            let dist = delta.length();
+            if dist == 0.0 || dist > settings.perception {
+                continue;
+            }
+            neighbors += 1;
+            center += other_pos;
+            avg_velocity += other_velocity;
+            if dist < SEPARATION_RADIUS {
+                separation += delta / (dist * dist);
+            }
+        }
+
+        let mut steer = Vec3::ZERO;
+        if neighbors > 0 {
+            let center = center / neighbors as f32;
+            let avg_velocity = avg_velocity / neighbors as f32;
+
+            let desired = (center - pos).normalize_or_zero() * settings.max_speed;
+            steer += (desired - velocity.0).clamp_length_max(max_force) * settings.cohesion;
+
+            let desired = avg_velocity.normalize_or_zero() * settings.max_speed;
+            steer += (desired - velocity.0).clamp_length_max(max_force) * settings.alignment;
+        }
+        if separation.length_squared() > 0.0 {
+            let desired = separation.normalize() * settings.max_speed;
+            steer += (desired - velocity.0).clamp_length_max(max_force) * settings.separation;
+        }
+
+        // Soft boundary pulls strays home.
+        let over = pos.length() - WORLD_RADIUS * 0.75;
+        if over > 0.0 {
+            steer += -pos.normalize_or_zero() * over * 3.0;
+        }
+
+        if settings.predator {
+            if let Some(player_pos) = player_pos {
+                let away = pos - player_pos;
+                let dist = away.length();
+                if dist > 0.0 && dist < FLEE_RADIUS {
+                    let urgency = 1.0 - dist / FLEE_RADIUS;
+                    steer += away.normalize() * settings.max_speed * 2.5 * urgency;
+                }
+            }
+        }
+
+        velocity.0 += steer * dt;
+        if velocity.0.length_squared() < 1e-4 {
+            velocity.0 = Vec3::Z * settings.min_speed;
+        }
+        velocity.0 = velocity
+            .0
+            .clamp_length_min(settings.min_speed)
+            .clamp_length_max(settings.max_speed);
+    }
+}
+
+pub fn move_birds(
+    mut q: Query<(&mut Transform, &Velocity)>,
+    settings: Res<SimSettings>,
+    time: Res<Time>,
+) {
+    let dt = sim_dt(&time, &settings);
+    for (mut transform, velocity) in &mut q {
+        transform.translation += velocity.0 * dt;
+        if velocity.0.length_squared() > 1e-6 {
+            transform.rotation = Quat::from_rotation_arc(Vec3::Z, velocity.0.normalize());
+        }
+    }
+}
+
+/// Smooth chase cam behind the player, pulled back further as a predator.
+pub fn camera_follow(
+    player: Single<&Transform, (With<Player>, Without<Camera3d>)>,
+    player_velocity: Single<&Velocity, With<Player>>,
+    mut camera: Single<&mut Transform, (With<Camera3d>, Without<Player>)>,
+    settings: Res<SimSettings>,
+    time: Res<Time>,
+) {
+    let dir = player_velocity.0.normalize_or_zero();
+    let distance = if settings.predator {
+        PREDATOR_FOLLOW_DISTANCE
+    } else {
+        FOLLOW_DISTANCE
+    };
+    let desired = player.translation - dir * distance + Vec3::Y * FOLLOW_HEIGHT;
+
+    let t = (6.0 * sim_dt(&time, &settings)).min(1.0);
+    camera.translation = camera.translation.lerp(desired, t);
+
+    let look =
+        Transform::from_translation(camera.translation).looking_at(player.translation, Vec3::Y);
+    camera.rotation = camera.rotation.slerp(look.rotation, t);
+}
+
+fn random_position() -> Vec3 {
+    let mut rng = rand::rng();
+    let dir = Vec3::new(
+        rng.random_range(-1.0..1.0),
+        rng.random_range(-0.4..0.6),
+        rng.random_range(-1.0..1.0),
+    );
+    // Spawn around the player's start so the opening shot has a flock.
+    dir.normalize_or_zero() * rng.random_range(0.08..0.3) * WORLD_RADIUS
+        + Vec3::new(0.0, 30.0, 0.0)
+}
+
+fn random_velocity(max_speed: f32) -> Vec3 {
+    let mut rng = rand::rng();
+    let dir = Vec3::new(
+        rng.random_range(-1.0..1.0),
+        rng.random_range(-0.2..0.2),
+        rng.random_range(-1.0..1.0),
+    );
+    dir.normalize_or_zero() * rng.random_range(max_speed * 0.4..max_speed * 0.8)
+}

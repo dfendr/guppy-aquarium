@@ -1,0 +1,19 @@
+[package]
+name = "boids"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+# default-features off to drop audio (no ALSA dev libs on this box);
+# 3d + ui cover rendering, PBR, post process and the egui render path.
+# bevy_gilrs is the gamepad backend (Steam Controller shows up as Xbox).
+bevy = { version = "0.20", default-features = false, features = ["3d", "ui", "bevy_gilrs"] }
+bevy_egui = "0.43"
+rand = "0.9"
+
+# Faster runtime for the CPU flocking sim during dev.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2
