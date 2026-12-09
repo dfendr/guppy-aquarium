@@ -2,6 +2,7 @@ mod clouds;
 mod dither;
 mod menu;
 mod sim;
+mod sky;
 
 use bevy::prelude::*;
 
@@ -12,7 +13,7 @@ fn main() {
             bevy_egui::EguiPlugin::default(),
             dither::DitherPlugin,
         ))
-        .add_systems(Startup, (sim::setup, clouds::spawn_clouds))
+        .add_systems(Startup, sim::setup)
         .add_systems(
             Update,
             (
@@ -21,6 +22,8 @@ fn main() {
                 sim::move_birds,
                 sim::camera_follow,
                 sim::sync_flock_size,
+                clouds::sync_cloud_field,
+                clouds::drift_clouds,
                 dither::sync_screen_size,
             ),
         )

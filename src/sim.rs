@@ -7,7 +7,9 @@ use bevy::window::{CursorGrabMode, CursorOptions};
 use bevy_egui::EguiContexts;
 use rand::Rng;
 
+use crate::clouds;
 use crate::dither::DitherSettings;
+use crate::sky;
 
 pub const WORLD_RADIUS: f32 = 260.0;
 
@@ -20,10 +22,25 @@ const MOUSE_SENSITIVITY: f32 = 0.0022;
 const STICK_SENSITIVITY: f32 = 2.4;
 const DEADZONE: f32 = 0.15;
 const THRUST: f32 = 50.0;
+const WIND_FLOCK_PUSH: f32 = 0.4;
+
+// Superfly-style glide physics.
+const GLIDE_GRAVITY: f32 = 26.0;
+const GLIDE_FLAP_LIFT: f32 = 60.0;
+const GLIDE_SINK: f32 = 7.0;
+const GLIDE_MAX_FALL: f32 = 34.0;
+const GLIDE_MIN_CRUISE: f32 = 12.0;
+const GLIDE_WIND_DRIFT: f32 = 0.6;
 
 /// Scaled sim step; the menu's time_scale drives slow motion.
-fn sim_dt(time: &Time, settings: &SimSettings) -> f32 {
+pub fn sim_dt(time: &Time, settings: &SimSettings) -> f32 {
     time.delta_secs() * settings.time_scale
+}
+
+/// Horizontal wind from the menu's direction (degrees) and strength.
+pub fn wind_vector(settings: &SimSettings) -> Vec3 {
+    let yaw = settings.wind_yaw.to_radians();
+    Vec3::new(yaw.cos(), 0.0, yaw.sin()) * settings.wind_strength
 }
 
 #[derive(Resource)]
@@ -37,6 +54,10 @@ pub struct SimSettings {
     pub cohesion: f32,
     pub time_scale: f32,
     pub predator: bool,
+    pub wind_strength: f32,
+    pub wind_yaw: f32,
+    pub glide: bool,
+    pub cloud_seed: u32,
 }
 
 impl Default for SimSettings {
@@ -51,6 +72,10 @@ impl Default for SimSettings {
             cohesion: 0.8,
             time_scale: 1.0,
             predator: false,
+            wind_strength: 4.0,
+            wind_yaw: 35.0,
+            glide: false,
+            cloud_seed: 1337,
         }
     }
 }
@@ -71,8 +96,10 @@ pub fn setup(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
 ) {
     commands.insert_resource(SimSettings::default());
+    clouds::init(&mut commands, &mut meshes, &mut materials);
 
     let mesh = meshes.add(Cone::default());
     let material = materials.add(StandardMaterial {
@@ -88,15 +115,23 @@ pub fn setup(
         material: material.clone(),
     });
 
-    commands.spawn((
-        Camera3d::default(),
-        Camera {
-            clear_color: Color::srgb(0.55, 0.68, 0.85).into(),
-            ..default()
-        },
-        DitherSettings::default(),
-        Transform::from_xyz(0.0, 24.0, 70.0).looking_at(Vec3::ZERO, Vec3::Y),
-    ));
+    let camera = commands
+        .spawn((
+            Camera3d::default(),
+            Camera {
+                clear_color: Color::srgb(0.55, 0.68, 0.85).into(),
+                ..default()
+            },
+            // Sky shell sits at 880; clouds wrap within 800 of the camera.
+            Projection::Perspective(PerspectiveProjection {
+                far: 3000.0,
+                ..default()
+            }),
+            DitherSettings::default(),
+            Transform::from_xyz(0.0, 24.0, 70.0).looking_at(Vec3::ZERO, Vec3::Y),
+        ))
+        .id();
+    sky::spawn_sky(&mut commands, &mut meshes, &mut materials, &mut images, camera);
 
     commands.spawn((
         DirectionalLight {
@@ -196,6 +231,7 @@ pub fn player_control(
     }
 
     let mut throttle = 0.0;
+    let mut flap = false;
     let dt = sim_dt(&time, &settings);
     for gamepad in &mut gamepads {
         let lx = gamepad.get(GamepadAxis::LeftStickX).unwrap_or(0.0);
@@ -215,6 +251,13 @@ pub fn player_control(
         if gamepad.just_pressed(GamepadButton::South) {
             settings.predator = !settings.predator;
         }
+        if gamepad.just_pressed(GamepadButton::North) {
+            settings.glide = !settings.glide;
+        }
+        // Hold B/East to beat the wings.
+        if gamepad.pressed(GamepadButton::East) {
+            flap = true;
+        }
     }
 
     if keys.pressed(KeyCode::KeyW) || keys.pressed(KeyCode::ArrowUp) {
@@ -232,11 +275,22 @@ pub fn player_control(
     if keys.just_pressed(KeyCode::Tab) {
         settings.predator = !settings.predator;
     }
+    if keys.just_pressed(KeyCode::KeyG) {
+        settings.glide = !settings.glide;
+    }
+    if keys.pressed(KeyCode::Space) {
+        flap = true;
+    }
 
+    let wind = wind_vector(&settings);
     let right = camera.right().as_vec3();
     for (mut velocity, _) in &mut q {
         velocity.0 = Quat::from_axis_angle(Vec3::Y, yaw) * velocity.0;
         velocity.0 = Quat::from_axis_angle(right, pitch) * velocity.0;
+
+        if settings.glide {
+            glide_step(&mut velocity.0, flap, wind, dt);
+        }
 
         if throttle != 0.0 {
             let speed = velocity.0.length();
@@ -245,10 +299,28 @@ pub fn player_control(
             velocity.0 = velocity.0.normalize_or_zero() * speed;
         }
 
-        if velocity.0.length_squared() < 1e-4 {
+        if !settings.glide && velocity.0.length_squared() < 1e-4 {
             velocity.0 = Vec3::Z * settings.min_speed;
         }
     }
+}
+
+/// Superfly-style fall: gravity pulls, flapping lifts, and fast enough air
+/// slows the sink to a glide. Wind drifts the glider sideways.
+fn glide_step(velocity: &mut Vec3, flap: bool, wind: Vec3, dt: f32) {
+    velocity.y -= GLIDE_GRAVITY * dt;
+    if flap {
+        velocity.y += GLIDE_FLAP_LIFT * dt;
+    }
+
+    // Wings only catch air while moving forward.
+    let horizontal = Vec3::new(velocity.x, 0.0, velocity.z);
+    if velocity.y < 0.0 && horizontal.length() >= GLIDE_MIN_CRUISE {
+        velocity.y = velocity.y.max(-GLIDE_SINK);
+    }
+    velocity.y = velocity.y.max(-GLIDE_MAX_FALL);
+    velocity.x += wind.x * GLIDE_WIND_DRIFT * dt;
+    velocity.z += wind.z * GLIDE_WIND_DRIFT * dt;
 }
 
 /// Classic separation / alignment / cohesion plus a soft world boundary and
@@ -270,6 +342,7 @@ pub fn flock(
     }
 
     let dt = sim_dt(&time, &settings);
+    let wind = wind_vector(&settings);
     let max_force = settings.max_speed * 2.5;
 
     for (entity, mut velocity, transform, maybe_player) in &mut q {
@@ -315,6 +388,9 @@ pub fn flock(
             let desired = separation.normalize() * settings.max_speed;
             steer += (desired - velocity.0).clamp_length_max(max_force) * settings.separation;
         }
+
+        // Wind nudges the flock downwind.
+        steer += wind * WIND_FLOCK_PUSH;
 
         // Soft boundary pulls strays home.
         let over = pos.length() - WORLD_RADIUS * 0.75;

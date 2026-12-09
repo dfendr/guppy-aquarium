@@ -3,9 +3,13 @@
 use bevy::prelude::*;
 use bevy_egui::egui;
 use bevy_egui::EguiContexts;
+use rand::Rng;
 
 use crate::dither::{DitherSettings, OBRA_RAMP_HIGH, OBRA_RAMP_LOW};
 use crate::sim::SimSettings;
+
+/// Upper bound for the cloud seed slider and reseed.
+const SEED_MAX: u32 = 9999;
 
 pub fn dev_menu(
     mut contexts: EguiContexts,
@@ -29,6 +33,18 @@ pub fn dev_menu(
         ui.add(egui::Slider::new(&mut settings.separation, 0.0..=4.0).text("separation"));
         ui.add(egui::Slider::new(&mut settings.time_scale, 0.1..=3.0).text("time scale"));
         ui.checkbox(&mut settings.predator, "predator mode (Tab)");
+        ui.checkbox(&mut settings.glide, "glide mode (G)");
+
+        ui.separator();
+        ui.add(egui::Slider::new(&mut settings.wind_strength, 0.0..=20.0).text("wind"));
+        ui.add(egui::Slider::new(&mut settings.wind_yaw, 0.0..=360.0).text("wind dir"));
+
+        ui.separator();
+        // Cloud field seed; the reseed button rolls a fresh sky.
+        ui.add(egui::Slider::new(&mut settings.cloud_seed, 0..=SEED_MAX).text("cloud seed"));
+        if ui.button("reseed").clicked() {
+            settings.cloud_seed = rand::rng().random_range(0..=SEED_MAX);
+        }
 
         ui.separator();
 
