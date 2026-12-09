@@ -18,6 +18,7 @@ const FLEE_RADIUS: f32 = 45.0;
 const FOLLOW_DISTANCE: f32 = 14.0;
 const FOLLOW_HEIGHT: f32 = 5.0;
 const PREDATOR_FOLLOW_DISTANCE: f32 = 24.0;
+const CAMERA_LOOK_AHEAD: f32 = 8.0;
 const MOUSE_SENSITIVITY: f32 = 0.0022;
 const STICK_SENSITIVITY: f32 = 2.4;
 const DEADZONE: f32 = 0.15;
@@ -156,7 +157,7 @@ pub fn setup(
             scale: Vec3::splat(1.5),
             ..default()
         },
-        Velocity(Vec3::new(20.0, 0.0, 8.0)),
+        Velocity(Vec3::new(0.0, 0.0, -20.0)),
         Player,
     ));
 }
@@ -198,7 +199,6 @@ pub fn player_control(
     keys: Res<ButtonInput<KeyCode>>,
     mut gamepads: Query<&mut Gamepad>,
     mut cursor: Single<&mut CursorOptions>,
-    camera: Single<&Transform, With<Camera3d>>,
     mut q: Query<(&mut Velocity, &Transform), With<Player>>,
     mut settings: ResMut<SimSettings>,
     time: Res<Time>,
@@ -283,8 +283,9 @@ pub fn player_control(
     }
 
     let wind = wind_vector(&settings);
-    let right = camera.right().as_vec3();
-    for (mut velocity, _) in &mut q {
+    for (mut velocity, transform) in &mut q {
+        // Pitch around the bird's own right keeps turns predictable.
+        let right = transform.rotation * Vec3::X;
         velocity.0 = Quat::from_axis_angle(Vec3::Y, yaw) * velocity.0;
         velocity.0 = Quat::from_axis_angle(right, pitch) * velocity.0;
 
@@ -429,7 +430,18 @@ pub fn move_birds(
     for (mut transform, velocity) in &mut q {
         transform.translation += velocity.0 * dt;
         if velocity.0.length_squared() > 1e-6 {
-            transform.rotation = Quat::from_rotation_arc(Vec3::Z, velocity.0.normalize());
+            // Basis from velocity: no roll, cone tip follows travel.
+            let forward = velocity.0.normalize();
+            let right = Vec3::Y.cross(forward);
+            let right = if right.length_squared() < 1e-6 {
+                Vec3::X
+            } else {
+                right.normalize()
+            };
+            let up = forward.cross(right);
+            // Cone primitive points +Y; map it onto +Z before orienting.
+            transform.rotation = Quat::from_mat3(&Mat3::from_cols(right, up, forward))
+                * Quat::from_rotation_x(core::f32::consts::FRAC_PI_2);
         }
     }
 }
@@ -450,11 +462,12 @@ pub fn camera_follow(
     };
     let desired = player.translation - dir * distance + Vec3::Y * FOLLOW_HEIGHT;
 
-    let t = (6.0 * sim_dt(&time, &settings)).min(1.0);
+    let t = (8.0 * sim_dt(&time, &settings)).min(1.0);
     camera.translation = camera.translation.lerp(desired, t);
 
-    let look =
-        Transform::from_translation(camera.translation).looking_at(player.translation, Vec3::Y);
+    // Look slightly ahead so fast turns don't whip the view.
+    let look = Transform::from_translation(camera.translation)
+        .looking_at(player.translation + dir * CAMERA_LOOK_AHEAD, Vec3::Y);
     camera.rotation = camera.rotation.slerp(look.rotation, t);
 }
 
