@@ -20,7 +20,8 @@ const FLOCK_REST_RADIUS: f32 = 60.0;
 const FLOCK_SPRING: f32 = 6.0;
 const FLOCK_SPRING_MAX: f32 = 150.0;
 const FLOCK_CHASE_RADIUS: f32 = 150.0;
-const FLOCK_CHASE_BOOST: f32 = 1.4;
+const FLOCK_CHASE_GAIN: f32 = 0.5;
+const FLOCK_CHASE_CLOSE_MAX: f32 = 8.0;
 const FLOCK_CHASE_RESPONSE: f32 = 6.0;
 const PREDATOR_FOLLOW_DISTANCE: f32 = 24.0;
 const MOUSE_SENSITIVITY: f32 = 0.0022;
@@ -364,13 +365,16 @@ pub fn flock(
     // without conflicting borrows.
     let mut snapshot: Vec<(Entity, Vec3, Vec3)> = Vec::new();
     let mut player_pos = None;
-    let mut player_anchor = None;
+    let mut player_anchor: Option<(Vec3, Vec3)> = None;
     for (entity, velocity, transform, maybe_player) in q.iter() {
         if maybe_player.is_some() {
             player_pos = Some(transform.translation);
             // Anchor sits ahead of the player so the flock leads the view.
             let forward = velocity.0.normalize_or_zero();
-            player_anchor = Some(transform.translation + forward * ANCHOR_LEAD);
+            player_anchor = Some((
+                transform.translation + forward * ANCHOR_LEAD,
+                velocity.0,
+            ));
         }
         snapshot.push((entity, transform.translation, velocity.0));
     }
@@ -444,10 +448,10 @@ pub fn flock(
                     steer += away.normalize() * settings.max_speed * 2.5 * urgency;
                 }
             }
-        } else if let Some(anchor) = player_anchor {
+        } else if let Some((anchor, player_vel)) = player_anchor {
             // Soft spring keeps the flock centered on the anchor ahead,
-            // wind or no wind. A hard velocity chase rescues stragglers
-            // far behind; separation cannot cancel a velocity pull.
+            // wind or no wind. Stragglers match the player's speed and
+            // close gently — no boost, so they never rocket past.
             let to_anchor = anchor - pos;
             let dist = to_anchor.length();
             if dist > FLOCK_REST_RADIUS {
@@ -455,8 +459,10 @@ pub fn flock(
                 steer += to_anchor / dist * pull;
             }
             if dist > FLOCK_CHASE_RADIUS {
-                cap = settings.max_speed * FLOCK_CHASE_BOOST;
-                let chase = to_anchor / dist * cap;
+                let closing = ((dist - FLOCK_CHASE_RADIUS) * FLOCK_CHASE_GAIN)
+                    .min(FLOCK_CHASE_CLOSE_MAX);
+                let chase = player_vel + to_anchor / dist * closing;
+                cap = chase.length();
                 let k = 1.0 - (-FLOCK_CHASE_RESPONSE * dt).exp();
                 velocity.0 = velocity.0.lerp(chase, k);
             }
