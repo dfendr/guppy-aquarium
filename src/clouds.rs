@@ -68,7 +68,12 @@ pub fn sync_cloud_field(
     for _ in 0..cluster_count {
         let anchor = cluster_center(&mut rng);
         let cluster = commands
-            .spawn((CloudAnchor(anchor), Transform::from_translation(anchor)))
+            .spawn((
+                CloudAnchor(anchor),
+                // Puffs inherit visibility; Visibility brings the chain.
+                Visibility::default(),
+                Transform::from_translation(anchor),
+            ))
             .id();
 
         for _ in 0..rng.random_range(PUFFS_PER_CLUSTER) {
