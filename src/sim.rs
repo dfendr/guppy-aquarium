@@ -84,7 +84,7 @@ impl Default for SimSettings {
             wind_yaw: 35.0,
             glide: false,
             cloud_seed: 1337,
-            flock_lead: 80.0,
+            flock_lead: 60.0,
         }
     }
 }
