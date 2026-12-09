@@ -6,7 +6,7 @@ use bevy_egui::EguiContexts;
 use rand::Rng;
 
 use crate::dither::{DitherSettings, OBRA_RAMP_HIGH, OBRA_RAMP_LOW};
-use crate::sim::SimSettings;
+use crate::sim::{CameraRig, SimSettings};
 
 /// Upper bound for the cloud seed slider and reseed.
 const SEED_MAX: u32 = 9999;
@@ -14,6 +14,7 @@ const SEED_MAX: u32 = 9999;
 pub fn dev_menu(
     mut contexts: EguiContexts,
     mut settings: ResMut<SimSettings>,
+    mut rig: ResMut<CameraRig>,
     mut cameras: Query<&mut DitherSettings>,
 ) {
     let Ok(ctx) = contexts.ctx_mut() else {
@@ -34,6 +35,12 @@ pub fn dev_menu(
         ui.add(egui::Slider::new(&mut settings.time_scale, 0.1..=3.0).text("time scale"));
         ui.checkbox(&mut settings.predator, "predator mode (Tab)");
         ui.checkbox(&mut settings.glide, "glide mode (G)");
+
+        ui.separator();
+        // Camera dials: play, tune, read the values back to me.
+        ui.add(egui::Slider::new(&mut rig.distance, 6.0..=40.0).text("cam dist"));
+        ui.add(egui::Slider::new(&mut rig.height, 0.0..=15.0).text("cam height"));
+        ui.add(egui::Slider::new(&mut rig.stiffness, 2.0..=30.0).text("cam follow"));
 
         ui.separator();
         ui.add(egui::Slider::new(&mut settings.wind_strength, 0.0..=20.0).text("wind"));

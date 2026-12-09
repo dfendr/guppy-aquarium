@@ -15,10 +15,7 @@ pub const WORLD_RADIUS: f32 = 260.0;
 
 const SEPARATION_RADIUS: f32 = 7.0;
 const FLEE_RADIUS: f32 = 45.0;
-const FOLLOW_DISTANCE: f32 = 14.0;
-const FOLLOW_HEIGHT: f32 = 5.0;
 const PREDATOR_FOLLOW_DISTANCE: f32 = 24.0;
-const CAMERA_LOOK_AHEAD: f32 = 8.0;
 const MOUSE_SENSITIVITY: f32 = 0.0022;
 const STICK_SENSITIVITY: f32 = 2.4;
 const DEADZONE: f32 = 0.15;
@@ -93,6 +90,24 @@ pub struct BirdAssets {
     pub material: Handle<StandardMaterial>,
 }
 
+/// Chase cam tuning; exposed as dev-menu sliders.
+#[derive(Resource)]
+pub struct CameraRig {
+    pub distance: f32,
+    pub height: f32,
+    pub stiffness: f32,
+}
+
+impl Default for CameraRig {
+    fn default() -> Self {
+        Self {
+            distance: 14.0,
+            height: 5.0,
+            stiffness: 12.0,
+        }
+    }
+}
+
 pub fn setup(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -100,6 +115,7 @@ pub fn setup(
     mut images: ResMut<Assets<Image>>,
 ) {
     commands.insert_resource(SimSettings::default());
+    commands.insert_resource(CameraRig::default());
     clouds::init(&mut commands, &mut meshes, &mut materials);
 
     let mesh = meshes.add(Cone::default());
@@ -446,11 +462,13 @@ pub fn move_birds(
     }
 }
 
-/// Smooth chase cam behind the player, pulled back further as a predator.
+/// Rigid chase cam: rotation mirrors the player's facing exactly so turns
+/// never lag; only position springs toward its offset.
 pub fn camera_follow(
     player: Single<&Transform, (With<Player>, Without<Camera3d>)>,
     player_velocity: Single<&Velocity, With<Player>>,
     mut camera: Single<&mut Transform, (With<Camera3d>, Without<Player>)>,
+    rig: Res<CameraRig>,
     settings: Res<SimSettings>,
     time: Res<Time>,
 ) {
@@ -458,17 +476,18 @@ pub fn camera_follow(
     let distance = if settings.predator {
         PREDATOR_FOLLOW_DISTANCE
     } else {
-        FOLLOW_DISTANCE
+        rig.distance
     };
-    let desired = player.translation - dir * distance + Vec3::Y * FOLLOW_HEIGHT;
+    let desired = player.translation - dir * distance + Vec3::Y * rig.height;
 
-    let t = (8.0 * sim_dt(&time, &settings)).min(1.0);
+    let t = (rig.stiffness * sim_dt(&time, &settings)).min(1.0);
     camera.translation = camera.translation.lerp(desired, t);
 
-    // Look slightly ahead so fast turns don't whip the view.
-    let look = Transform::from_translation(camera.translation)
-        .looking_at(player.translation + dir * CAMERA_LOOK_AHEAD, Vec3::Y);
-    camera.rotation = camera.rotation.slerp(look.rotation, t);
+    // Snap rotation onto the player: rotational lag is what reads as a
+    // disconnected camera.
+    camera.rotation = Transform::from_translation(camera.translation)
+        .looking_at(player.translation, Vec3::Y)
+        .rotation;
 }
 
 fn random_position() -> Vec3 {
