@@ -15,6 +15,13 @@ pub const WORLD_RADIUS: f32 = 260.0;
 
 const SEPARATION_RADIUS: f32 = 7.0;
 const FLEE_RADIUS: f32 = 45.0;
+const ANCHOR_LEAD: f32 = 130.0;
+const FLOCK_REST_RADIUS: f32 = 60.0;
+const FLOCK_SPRING: f32 = 6.0;
+const FLOCK_SPRING_MAX: f32 = 150.0;
+const FLOCK_CHASE_RADIUS: f32 = 150.0;
+const FLOCK_CHASE_BOOST: f32 = 1.4;
+const FLOCK_CHASE_RESPONSE: f32 = 6.0;
 const PREDATOR_FOLLOW_DISTANCE: f32 = 24.0;
 const MOUSE_SENSITIVITY: f32 = 0.0022;
 const STICK_SENSITIVITY: f32 = 2.4;
@@ -182,18 +189,24 @@ pub fn setup(
 pub fn sync_flock_size(
     mut commands: Commands,
     birds: Query<Entity, (With<Velocity>, Without<Player>)>,
+    player: Option<Single<&Transform, With<Player>>>,
     settings: Res<SimSettings>,
     assets: Res<BirdAssets>,
 ) {
     let current = birds.iter().count();
     let target = settings.flock_size;
 
+    // New birds appear around the player, wherever they are.
+    let anchor = player
+        .map(|t| t.translation)
+        .unwrap_or(Vec3::new(0.0, 30.0, 0.0));
+
     if current < target {
         for _ in current..target {
             commands.spawn((
                 Mesh3d(assets.mesh.clone()),
                 MeshMaterial3d(assets.material.clone()),
-                Transform::from_translation(random_position()),
+                Transform::from_translation(random_position(anchor)),
                 Velocity(random_velocity(settings.max_speed)),
             ));
         }
@@ -351,9 +364,13 @@ pub fn flock(
     // without conflicting borrows.
     let mut snapshot: Vec<(Entity, Vec3, Vec3)> = Vec::new();
     let mut player_pos = None;
+    let mut player_anchor = None;
     for (entity, velocity, transform, maybe_player) in q.iter() {
         if maybe_player.is_some() {
             player_pos = Some(transform.translation);
+            // Anchor sits ahead of the player so the flock leads the view.
+            let forward = velocity.0.normalize_or_zero();
+            player_anchor = Some(transform.translation + forward * ANCHOR_LEAD);
         }
         snapshot.push((entity, transform.translation, velocity.0));
     }
@@ -409,12 +426,15 @@ pub fn flock(
         // Wind nudges the flock downwind.
         steer += wind * WIND_FLOCK_PUSH;
 
-        // Soft boundary pulls strays home.
-        let over = pos.length() - WORLD_RADIUS * 0.75;
+        // Soft boundary pulls strays back toward the anchor (the player).
+        let anchor = player_pos.unwrap_or(Vec3::ZERO);
+        let offset = pos - anchor;
+        let over = offset.length() - WORLD_RADIUS * 0.75;
         if over > 0.0 {
-            steer += -pos.normalize_or_zero() * over * 3.0;
+            steer += -offset.normalize_or_zero() * over * 3.0;
         }
 
+        let mut cap = settings.max_speed;
         if settings.predator {
             if let Some(player_pos) = player_pos {
                 let away = pos - player_pos;
@@ -423,6 +443,22 @@ pub fn flock(
                     let urgency = 1.0 - dist / FLEE_RADIUS;
                     steer += away.normalize() * settings.max_speed * 2.5 * urgency;
                 }
+            }
+        } else if let Some(anchor) = player_anchor {
+            // Soft spring keeps the flock centered on the anchor ahead,
+            // wind or no wind. A hard velocity chase rescues stragglers
+            // far behind; separation cannot cancel a velocity pull.
+            let to_anchor = anchor - pos;
+            let dist = to_anchor.length();
+            if dist > FLOCK_REST_RADIUS {
+                let pull = ((dist - FLOCK_REST_RADIUS) * FLOCK_SPRING).min(FLOCK_SPRING_MAX);
+                steer += to_anchor / dist * pull;
+            }
+            if dist > FLOCK_CHASE_RADIUS {
+                cap = settings.max_speed * FLOCK_CHASE_BOOST;
+                let chase = to_anchor / dist * cap;
+                let k = 1.0 - (-FLOCK_CHASE_RESPONSE * dt).exp();
+                velocity.0 = velocity.0.lerp(chase, k);
             }
         }
 
@@ -433,7 +469,7 @@ pub fn flock(
         velocity.0 = velocity
             .0
             .clamp_length_min(settings.min_speed)
-            .clamp_length_max(settings.max_speed);
+            .clamp_length_max(cap);
     }
 }
 
@@ -490,16 +526,15 @@ pub fn camera_follow(
         .rotation;
 }
 
-fn random_position() -> Vec3 {
+fn random_position(center: Vec3) -> Vec3 {
     let mut rng = rand::rng();
     let dir = Vec3::new(
         rng.random_range(-1.0..1.0),
         rng.random_range(-0.4..0.6),
         rng.random_range(-1.0..1.0),
     );
-    // Spawn around the player's start so the opening shot has a flock.
-    dir.normalize_or_zero() * rng.random_range(0.08..0.3) * WORLD_RADIUS
-        + Vec3::new(0.0, 30.0, 0.0)
+    // Spawn in a shell around the anchor so new birds appear near it.
+    dir.normalize_or_zero() * rng.random_range(0.08..0.3) * WORLD_RADIUS + center
 }
 
 fn random_velocity(max_speed: f32) -> Vec3 {
