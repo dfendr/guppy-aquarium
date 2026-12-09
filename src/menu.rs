@@ -3,13 +3,9 @@
 use bevy::prelude::*;
 use bevy_egui::egui;
 use bevy_egui::EguiContexts;
-use rand::Rng;
 
 use crate::dither::{DitherSettings, OBRA_RAMP_HIGH, OBRA_RAMP_LOW};
-use crate::sim::{CameraRig, SimSettings};
-
-/// Upper bound for the cloud seed slider and reseed.
-const SEED_MAX: u32 = 9999;
+use crate::sim::{CameraRig, SimSettings, ZOOM_RANGE};
 
 pub fn dev_menu(
     mut contexts: EguiContexts,
@@ -33,27 +29,15 @@ pub fn dev_menu(
         ui.add(egui::Slider::new(&mut settings.alignment, 0.0..=3.0).text("alignment"));
         ui.add(egui::Slider::new(&mut settings.separation, 0.0..=4.0).text("separation"));
         ui.add(egui::Slider::new(&mut settings.time_scale, 0.1..=3.0).text("time scale"));
-        ui.checkbox(&mut settings.predator, "predator mode (Tab)");
-        ui.checkbox(&mut settings.glide, "glide mode (G)");
-        // Playtest dial: cloud stranded far ahead at the old hardcode.
-        ui.add(egui::Slider::new(&mut settings.flock_lead, 0.0..=250.0).text("flock lead"));
 
         ui.separator();
         // Camera dials: play, tune, read the values back to me.
-        ui.add(egui::Slider::new(&mut rig.distance, 6.0..=40.0).text("cam dist"));
-        ui.add(egui::Slider::new(&mut rig.height, 0.0..=15.0).text("cam height"));
+        ui.add(egui::Slider::new(&mut rig.distance, ZOOM_RANGE).text("orbit dist"));
         ui.add(egui::Slider::new(&mut rig.stiffness, 2.0..=30.0).text("cam follow"));
 
         ui.separator();
-        ui.add(egui::Slider::new(&mut settings.wind_strength, 0.0..=20.0).text("wind"));
-        ui.add(egui::Slider::new(&mut settings.wind_yaw, 0.0..=360.0).text("wind dir"));
-
-        ui.separator();
-        // Cloud field seed; the reseed button rolls a fresh sky.
-        ui.add(egui::Slider::new(&mut settings.cloud_seed, 0..=SEED_MAX).text("cloud seed"));
-        if ui.button("reseed").clicked() {
-            settings.cloud_seed = rand::rng().random_range(0..=SEED_MAX);
-        }
+        ui.add(egui::Slider::new(&mut settings.wind_strength, 0.0..=20.0).text("current"));
+        ui.add(egui::Slider::new(&mut settings.wind_yaw, 0.0..=360.0).text("current dir"));
 
         ui.separator();
 

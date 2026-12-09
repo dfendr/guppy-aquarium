@@ -1,8 +1,6 @@
-mod clouds;
 mod dither;
 mod menu;
 mod sim;
-mod sky;
 
 use bevy::prelude::*;
 
@@ -17,15 +15,12 @@ fn main() {
         .add_systems(
             Update,
             (
-                sim::player_control,
+                sim::orbit_camera,
                 sim::flock,
-                sim::predator_ai,
+                sim::shark_ai,
                 sim::move_birds,
-                sim::camera_follow,
                 sim::sync_flock_size,
-                sim::sync_predators,
-                clouds::sync_cloud_field,
-                clouds::drift_clouds,
+                sim::sync_sharks,
                 dither::sync_screen_size,
             ),
         )

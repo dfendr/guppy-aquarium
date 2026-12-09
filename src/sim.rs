@@ -1,55 +1,46 @@
-//! The flock: CPU boids sim, player control, chase camera.
+//! Aquarium sim: fish boids in a tank, orbit camera, shark hunters.
 
 use bevy::ecs::message::MessageReader;
 use bevy::input::mouse::MouseMotion;
 use bevy::prelude::*;
-use bevy::window::{CursorGrabMode, CursorOptions};
 use bevy_egui::EguiContexts;
 use rand::Rng;
 
-use crate::clouds;
 use crate::dither::DitherSettings;
-use crate::sky;
 
-pub const WORLD_RADIUS: f32 = 260.0;
+/// Tank interior half-extents; fish turn before the glass.
+const TANK_HALF: Vec3 = Vec3::new(220.0, 90.0, 140.0);
+const WALL_MARGIN: f32 = 25.0;
+const WALL_FORCE: f32 = 8.0;
 
 const SEPARATION_RADIUS: f32 = 7.0;
 const FLEE_RADIUS: f32 = 45.0;
-const FLOCK_REST_RADIUS: f32 = 60.0;
-const FLOCK_SPRING: f32 = 6.0;
-const FLOCK_SPRING_MAX: f32 = 150.0;
-const FLOCK_CHASE_RADIUS: f32 = 150.0;
-const FLOCK_CHASE_GAIN: f32 = 0.5;
-const FLOCK_CHASE_CLOSE_MAX: f32 = 8.0;
-const FLOCK_CHASE_RESPONSE: f32 = 6.0;
-const PREDATOR_FOLLOW_DISTANCE: f32 = 24.0;
-const PREDATOR_COUNT: usize = 2;
-const PREDATOR_SCALE: f32 = 2.5;
-const PREDATOR_STEER: f32 = 3.0;
-const PREDATOR_RECALL: f32 = 400.0;
-const PREDATOR_STANDOFF: f32 = 50.0;
-const PREDATOR_SPAWN_RANGE: std::ops::Range<f32> = 250.0..350.0;
 const FLEE_FORCE: f32 = 2.5;
+
+const SHARK_COUNT: usize = 2;
+const SHARK_SCALE: f32 = 2.5;
+const SHARK_SPEED: f32 = 1.15;
+const SHARK_STEER: f32 = 2.0;
+
+const ORBIT_PITCH_LIMIT: f32 = 1.35;
+const ORBIT_ZOOM_MIN: f32 = 80.0;
+const ORBIT_ZOOM_MAX: f32 = 900.0;
+const ZOOM_STEP: f32 = 30.0;
+/// Trigger zoom rate in world units per second.
+const ZOOM_RATE: f32 = 240.0;
 const MOUSE_SENSITIVITY: f32 = 0.0022;
 const STICK_SENSITIVITY: f32 = 2.4;
 const DEADZONE: f32 = 0.15;
-const THRUST: f32 = 50.0;
-const WIND_FLOCK_PUSH: f32 = 0.4;
 
-// Superfly-style glide physics.
-const GLIDE_GRAVITY: f32 = 26.0;
-const GLIDE_FLAP_LIFT: f32 = 60.0;
-const GLIDE_SINK: f32 = 7.0;
-const GLIDE_MAX_FALL: f32 = 34.0;
-const GLIDE_MIN_CRUISE: f32 = 12.0;
-const GLIDE_WIND_DRIFT: f32 = 0.6;
+/// Water current nudge on the flock; wind sliders drive it.
+const CURRENT_PUSH: f32 = 0.4;
 
 /// Scaled sim step; the menu's time_scale drives slow motion.
 pub fn sim_dt(time: &Time, settings: &SimSettings) -> f32 {
     time.delta_secs() * settings.time_scale
 }
 
-/// Horizontal wind from the menu's direction (degrees) and strength.
+/// Horizontal current from the menu's direction (degrees) and strength.
 pub fn wind_vector(settings: &SimSettings) -> Vec3 {
     let yaw = settings.wind_yaw.to_radians();
     Vec3::new(yaw.cos(), 0.0, yaw.sin()) * settings.wind_strength
@@ -65,14 +56,8 @@ pub struct SimSettings {
     pub alignment: f32,
     pub cohesion: f32,
     pub time_scale: f32,
-    pub predator: bool,
     pub wind_strength: f32,
     pub wind_yaw: f32,
-    pub glide: bool,
-    pub cloud_seed: u32,
-    /// Anchor distance ahead of the player. Playtest dial: the cloud
-    /// stranded far ahead at the old hardcode of 130.
-    pub flock_lead: f32,
 }
 
 impl Default for SimSettings {
@@ -86,12 +71,8 @@ impl Default for SimSettings {
             alignment: 1.0,
             cohesion: 0.8,
             time_scale: 1.0,
-            predator: false,
             wind_strength: 4.0,
             wind_yaw: 35.0,
-            glide: false,
-            cloud_seed: 1337,
-            flock_lead: 60.0,
         }
     }
 }
@@ -99,85 +80,118 @@ impl Default for SimSettings {
 #[derive(Component)]
 pub struct Velocity(pub Vec3);
 
+/// AI hunter: chases the nearest fish, fish flee it.
 #[derive(Component)]
-pub struct Player;
-
-/// AI hunter: chases the flock, birds flee it.
-#[derive(Component)]
-pub struct Predator;
+pub struct Shark;
 
 #[derive(Resource)]
 pub struct BirdAssets {
     pub mesh: Handle<Mesh>,
     pub material: Handle<StandardMaterial>,
-    pub predator_material: Handle<StandardMaterial>,
+    pub shark_material: Handle<StandardMaterial>,
 }
 
-/// Chase cam tuning; exposed as dev-menu sliders.
+/// Orbit cam tuning; exposed as dev-menu sliders.
 #[derive(Resource)]
 pub struct CameraRig {
     pub distance: f32,
-    pub height: f32,
     pub stiffness: f32,
 }
 
 impl Default for CameraRig {
     fn default() -> Self {
         Self {
-            distance: 14.0,
-            height: 5.0,
-            stiffness: 12.0,
+            distance: 380.0,
+            stiffness: 8.0,
         }
     }
 }
+
+/// Orbit bounds, shared with the dev menu so they cannot drift.
+pub const ZOOM_RANGE: std::ops::RangeInclusive<f32> = ORBIT_ZOOM_MIN..=ORBIT_ZOOM_MAX;
 
 pub fn setup(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    mut images: ResMut<Assets<Image>>,
 ) {
     commands.insert_resource(SimSettings::default());
     commands.insert_resource(CameraRig::default());
-    clouds::init(&mut commands, &mut meshes, &mut materials);
 
     let mesh = meshes.add(Cone::default());
     let material = materials.add(StandardMaterial {
         base_color: Color::srgb(0.93, 0.93, 0.96),
         ..default()
     });
-    let player_material = materials.add(StandardMaterial {
-        base_color: Color::srgb(1.0, 0.55, 0.12),
-        ..default()
-    });
-    let predator_material = materials.add(StandardMaterial {
-        // Dark maroon reads as "hunter" under the dither ramp.
-        base_color: Color::srgb(0.3, 0.07, 0.07),
+    let shark_material = materials.add(StandardMaterial {
+        // Dark slate reads as "hunter" under the dither ramp.
+        base_color: Color::srgb(0.18, 0.22, 0.27),
         ..default()
     });
     commands.insert_resource(BirdAssets {
         mesh: mesh.clone(),
         material: material.clone(),
-        predator_material,
+        shark_material,
     });
 
     let camera = commands
         .spawn((
             Camera3d::default(),
             Camera {
-                clear_color: Color::srgb(0.55, 0.68, 0.85).into(),
+                // Deep water teal; the dither pass restyles it.
+                clear_color: Color::srgb(0.05, 0.17, 0.24).into(),
                 ..default()
             },
-            // Sky shell sits at 880; clouds wrap within 800 of the camera.
             Projection::Perspective(PerspectiveProjection {
                 far: 3000.0,
                 ..default()
             }),
+            // Underwater depth cue.
+            DistanceFog {
+                color: Color::srgb(0.05, 0.17, 0.24),
+                falloff: FogFalloff::Linear {
+                    start: 200.0,
+                    end: 1100.0,
+                },
+                ..default()
+            },
             DitherSettings::default(),
-            Transform::from_xyz(0.0, 24.0, 70.0).looking_at(Vec3::ZERO, Vec3::Y),
+            // Matches the yaw=0 orbit pose: no first-frame lerp jump.
+            Transform::from_xyz(0.0, 0.0, 380.0).looking_at(Vec3::ZERO, Vec3::Y),
         ))
         .id();
-    sky::spawn_sky(&mut commands, &mut meshes, &mut materials, &mut images, camera);
+
+    // Glass shell: double-sided blend box around the tank.
+    let glass_mesh = meshes.add(Cuboid::default());
+    let glass_material = materials.add(StandardMaterial {
+        base_color: Color::srgba(0.55, 0.78, 0.88, 0.06),
+        alpha_mode: AlphaMode::Blend,
+        double_sided: true,
+        ..default()
+    });
+    commands.spawn((
+        Mesh3d(glass_mesh.clone()),
+        MeshMaterial3d(glass_material),
+        Transform {
+            scale: TANK_HALF * 2.0,
+            ..default()
+        },
+    ));
+
+    // Sand bed under the tank.
+    let floor_material = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.72, 0.66, 0.5),
+        ..default()
+    });
+    commands.spawn((
+        Mesh3d(glass_mesh),
+        MeshMaterial3d(floor_material),
+        Transform {
+            translation: Vec3::new(0.0, -TANK_HALF.y - 3.0, 0.0),
+            scale: Vec3::new(TANK_HALF.x * 2.0 + 120.0, 6.0, TANK_HALF.z * 2.0 + 120.0),
+            ..default()
+        },
+    ));
 
     commands.spawn((
         DirectionalLight {
@@ -188,52 +202,33 @@ pub fn setup(
     ));
 
     commands.spawn(AmbientLight {
-        color: Color::srgb(0.65, 0.75, 0.95),
+        color: Color::srgb(0.55, 0.7, 0.85),
         brightness: 0.35,
         ..default()
     });
-
-    commands.spawn((
-        Mesh3d(mesh),
-        MeshMaterial3d(player_material),
-        Transform {
-            translation: Vec3::new(0.0, 30.0, 0.0),
-            // Bigger than the flock reads as "the one" under the dither.
-            scale: Vec3::splat(1.5),
-            ..default()
-        },
-        Velocity(Vec3::new(0.0, 0.0, -20.0)),
-        Player,
-    ));
 }
 
-/// Reconcile live bird count with the menu slider.
+/// Reconcile live fish count with the menu slider.
 pub fn sync_flock_size(
     mut commands: Commands,
-    birds: Query<Entity, (With<Velocity>, Without<Player>)>,
-    player: Option<Single<&Transform, With<Player>>>,
+    fish: Query<Entity, (With<Velocity>, Without<Shark>)>,
     settings: Res<SimSettings>,
     assets: Res<BirdAssets>,
 ) {
-    let current = birds.iter().count();
+    let current = fish.iter().count();
     let target = settings.flock_size;
-
-    // New birds appear around the player, wherever they are.
-    let anchor = player
-        .map(|t| t.translation)
-        .unwrap_or(Vec3::new(0.0, 30.0, 0.0));
 
     if current < target {
         for _ in current..target {
             commands.spawn((
                 Mesh3d(assets.mesh.clone()),
                 MeshMaterial3d(assets.material.clone()),
-                Transform::from_translation(random_position(anchor)),
+                Transform::from_translation(random_position()),
                 Velocity(random_velocity(settings.max_speed)),
             ));
         }
     } else if current > target {
-        let mut removable: Vec<Entity> = birds.iter().collect();
+        let mut removable: Vec<Entity> = fish.iter().collect();
         removable.reverse();
         for entity in removable.into_iter().take(current - target) {
             commands.entity(entity).despawn();
@@ -241,184 +236,100 @@ pub fn sync_flock_size(
     }
 }
 
-/// Mouse (pointer locked) or left stick steers, W/S or triggers set speed,
-/// Tab or South flips between flock member and predator.
-pub fn player_control(
+/// Left-drag (or right stick) orbits; wheel (or triggers) zoom.
+pub fn orbit_camera(
     mut contexts: EguiContexts,
     mut mouse_motion: MessageReader<MouseMotion>,
     mouse: Res<ButtonInput<MouseButton>>,
-    keys: Res<ButtonInput<KeyCode>>,
+    mut wheel: MessageReader<bevy::input::mouse::MouseWheel>,
     mut gamepads: Query<&mut Gamepad>,
-    mut cursor: Single<&mut CursorOptions>,
-    mut q: Query<(&mut Velocity, &Transform), With<Player>>,
-    mut settings: ResMut<SimSettings>,
+    mut camera: Single<&mut Transform, With<Camera3d>>,
+    mut rig: ResMut<CameraRig>,
+    settings: Res<SimSettings>,
     time: Res<Time>,
+    mut yaw: Local<f32>,
+    mut pitch: Local<f32>,
 ) {
-    if mouse.just_pressed(MouseButton::Left) {
-        // Don't steal the pointer from the egui menu.
-        let egui_wants = contexts
-            .ctx_mut()
-            .map(|ctx| ctx.egui_wants_pointer_input())
-            .unwrap_or(false);
-        if !egui_wants {
-            cursor.visible = false;
-            cursor.grab_mode = CursorGrabMode::Locked;
-        }
-    }
-    if keys.just_pressed(KeyCode::Escape) {
-        cursor.visible = true;
-        cursor.grab_mode = CursorGrabMode::None;
-    }
+    let egui_over = contexts
+        .ctx_mut()
+        .map(|ctx| ctx.egui_wants_pointer_input())
+        .unwrap_or(false);
+    let dragging = mouse.pressed(MouseButton::Left) && !egui_over;
 
-    // Drain mouse events but steer only while the pointer is grabbed.
-    let locked = cursor.grab_mode == CursorGrabMode::Locked;
-    let mut yaw = 0.0;
-    let mut pitch = 0.0;
     for ev in mouse_motion.read() {
-        if locked {
-            yaw -= ev.delta.x * MOUSE_SENSITIVITY;
-            pitch -= ev.delta.y * MOUSE_SENSITIVITY;
+        if !dragging {
+            continue;
         }
+        *yaw -= ev.delta.x * MOUSE_SENSITIVITY;
+        *pitch -= ev.delta.y * MOUSE_SENSITIVITY;
     }
 
-    let mut throttle = 0.0;
-    let mut flap = false;
-    let dt = sim_dt(&time, &settings);
-    for gamepad in &mut gamepads {
-        let lx = gamepad.get(GamepadAxis::LeftStickX).unwrap_or(0.0);
-        let ly = gamepad.get(GamepadAxis::LeftStickY).unwrap_or(0.0);
-        if lx.abs() > DEADZONE {
-            yaw -= lx * STICK_SENSITIVITY * dt;
+    for ev in wheel.read() {
+        rig.distance -= ev.y * ZOOM_STEP;
+    }
+
+    let dt = time.delta_secs();
+    for mut gamepad in &mut gamepads {
+        let rx = gamepad.get(GamepadAxis::RightStickX).unwrap_or(0.0);
+        let ry = gamepad.get(GamepadAxis::RightStickY).unwrap_or(0.0);
+        if rx.abs() > DEADZONE {
+            *yaw -= rx * STICK_SENSITIVITY * dt;
         }
-        if ly.abs() > DEADZONE {
-            pitch -= ly * STICK_SENSITIVITY * dt;
+        if ry.abs() > DEADZONE {
+            *pitch -= ry * STICK_SENSITIVITY * dt;
         }
         if let Some(trigger) = gamepad.get(GamepadButton::RightTrigger2) {
-            throttle += trigger;
+            rig.distance += trigger * ZOOM_RATE * dt;
         }
         if let Some(trigger) = gamepad.get(GamepadButton::LeftTrigger2) {
-            throttle -= trigger;
-        }
-        if gamepad.just_pressed(GamepadButton::South) {
-            settings.predator = !settings.predator;
-        }
-        if gamepad.just_pressed(GamepadButton::North) {
-            settings.glide = !settings.glide;
-        }
-        // Hold B/East to beat the wings.
-        if gamepad.pressed(GamepadButton::East) {
-            flap = true;
+            rig.distance -= trigger * ZOOM_RATE * dt;
         }
     }
+    rig.distance = rig.distance.clamp(ORBIT_ZOOM_MIN, ORBIT_ZOOM_MAX);
 
-    if keys.pressed(KeyCode::KeyW) || keys.pressed(KeyCode::ArrowUp) {
-        throttle += 1.0;
-    }
-    if keys.pressed(KeyCode::KeyS) || keys.pressed(KeyCode::ArrowDown) {
-        throttle -= 1.0;
-    }
-    if keys.pressed(KeyCode::KeyA) || keys.pressed(KeyCode::ArrowLeft) {
-        yaw -= 1.5 * dt;
-    }
-    if keys.pressed(KeyCode::KeyD) || keys.pressed(KeyCode::ArrowRight) {
-        yaw += 1.5 * dt;
-    }
-    if keys.just_pressed(KeyCode::Tab) {
-        settings.predator = !settings.predator;
-    }
-    if keys.just_pressed(KeyCode::KeyG) {
-        settings.glide = !settings.glide;
-    }
-    if keys.pressed(KeyCode::Space) {
-        flap = true;
-    }
+    *pitch = pitch.clamp(-ORBIT_PITCH_LIMIT, ORBIT_PITCH_LIMIT);
 
-    let wind = wind_vector(&settings);
-    for (mut velocity, transform) in &mut q {
-        // Pitch around the bird's own right keeps turns predictable.
-        let right = transform.rotation * Vec3::X;
-        velocity.0 = Quat::from_axis_angle(Vec3::Y, yaw) * velocity.0;
-        velocity.0 = Quat::from_axis_angle(right, pitch) * velocity.0;
+    // yaw=0 sits on +Z, matching the spawn pose.
+    let offset = Vec3::new(
+        yaw.sin() * pitch.cos(),
+        pitch.sin(),
+        yaw.cos() * pitch.cos(),
+    ) * rig.distance;
 
-        if settings.glide {
-            glide_step(&mut velocity.0, flap, wind, dt);
-        }
-
-        if throttle != 0.0 {
-            let speed = velocity.0.length();
-            let speed =
-                (speed + throttle * THRUST * dt).clamp(settings.min_speed, settings.max_speed);
-            velocity.0 = velocity.0.normalize_or_zero() * speed;
-        }
-
-        if !settings.glide && velocity.0.length_squared() < 1e-4 {
-            velocity.0 = Vec3::Z * settings.min_speed;
-        }
-    }
+    let dt = sim_dt(&time, &settings);
+    let t = (rig.stiffness * dt).min(1.0);
+    camera.translation = camera.translation.lerp(offset, t);
+    camera.rotation = Transform::from_translation(camera.translation)
+        .looking_at(Vec3::ZERO, Vec3::Y)
+        .rotation;
 }
 
-/// Superfly-style fall: gravity pulls, flapping lifts, and fast enough air
-/// slows the sink to a glide. Wind drifts the glider sideways.
-fn glide_step(velocity: &mut Vec3, flap: bool, wind: Vec3, dt: f32) {
-    velocity.y -= GLIDE_GRAVITY * dt;
-    if flap {
-        velocity.y += GLIDE_FLAP_LIFT * dt;
-    }
-
-    // Wings only catch air while moving forward.
-    let horizontal = Vec3::new(velocity.x, 0.0, velocity.z);
-    if velocity.y < 0.0 && horizontal.length() >= GLIDE_MIN_CRUISE {
-        velocity.y = velocity.y.max(-GLIDE_SINK);
-    }
-    velocity.y = velocity.y.max(-GLIDE_MAX_FALL);
-    velocity.x += wind.x * GLIDE_WIND_DRIFT * dt;
-    velocity.z += wind.z * GLIDE_WIND_DRIFT * dt;
-}
-
-/// Classic separation / alignment / cohesion plus a soft world boundary and
-/// a flee force when predator mode is on.
+/// Classic separation / alignment / cohesion plus wall avoidance and
+/// shark flee.
 pub fn flock(
-    mut q: Query<(
-        Entity,
-        &mut Velocity,
-        &Transform,
-        Option<&Player>,
-        Option<&Predator>,
-    )>,
+    mut q: Query<(Entity, &mut Velocity, &Transform, Option<&Shark>)>,
     settings: Res<SimSettings>,
     time: Res<Time>,
 ) {
-    // Snapshot everyone (player included) so the flock can orbit the player
-    // without conflicting borrows. Predators are tracked separately as
-    // flee threats and stay out of the neighbor snapshot.
+    // Snapshot everyone so fish can react without conflicting borrows.
+    // Sharks are tracked separately as flee threats.
     let mut snapshot: Vec<(Entity, Vec3, Vec3)> = Vec::new();
-    let mut predators: Vec<Vec3> = Vec::new();
-    let mut player_pos = None;
-    let mut player_anchor: Option<(Vec3, Vec3)> = None;
-    for (entity, velocity, transform, maybe_player, maybe_predator) in q.iter() {
-        if maybe_player.is_some() {
-            player_pos = Some(transform.translation);
-            // Anchor sits ahead of the player so the flock leads the view.
-            let forward = velocity.0.normalize_or_zero();
-            player_anchor = Some((
-                transform.translation + forward * settings.flock_lead,
-                velocity.0,
-            ));
-        }
-        if maybe_predator.is_some() {
-            predators.push(transform.translation);
+    let mut sharks: Vec<Vec3> = Vec::new();
+    for (entity, velocity, transform, maybe_shark) in q.iter() {
+        if maybe_shark.is_some() {
+            sharks.push(transform.translation);
             continue;
         }
         snapshot.push((entity, transform.translation, velocity.0));
     }
 
     let dt = sim_dt(&time, &settings);
-    let wind = wind_vector(&settings);
+    let current = wind_vector(&settings);
     let max_force = settings.max_speed * 2.5;
 
-    for (entity, mut velocity, transform, maybe_player, maybe_predator) in &mut q {
-        if maybe_player.is_some() || maybe_predator.is_some() {
-            // Player is steered by player_control, predators by predator_ai.
+    for (entity, mut velocity, transform, maybe_shark) in &mut q {
+        if maybe_shark.is_some() {
+            // Sharks are steered by shark_ai, not by the flock.
             continue;
         }
         let pos = transform.translation;
@@ -460,55 +371,22 @@ pub fn flock(
             steer += (desired - velocity.0).clamp_length_max(max_force) * settings.separation;
         }
 
-        // Wind nudges the flock downwind.
-        steer += wind * WIND_FLOCK_PUSH;
+        // Current nudges the flock downstream.
+        steer += current * CURRENT_PUSH;
 
-        // Soft boundary pulls strays back toward the anchor (the player).
-        let anchor = player_pos.unwrap_or(Vec3::ZERO);
-        let offset = pos - anchor;
-        let over = offset.length() - WORLD_RADIUS * 0.75;
-        if over > 0.0 {
-            steer += -offset.normalize_or_zero() * over * 3.0;
+        // Wall avoidance: push back inside the margin band.
+        let over = (pos.abs() - (TANK_HALF - WALL_MARGIN)).max(Vec3::ZERO);
+        if over.length_squared() > 0.0 {
+            steer -= over * pos.signum() * WALL_FORCE;
         }
 
-        let mut cap = settings.max_speed;
-
-        // AI predators scatter nearby birds.
-        for &predator_pos in &predators {
-            let away = pos - predator_pos;
+        // Sharks scatter nearby fish.
+        for &shark_pos in &sharks {
+            let away = pos - shark_pos;
             let dist = away.length();
             if dist > 0.0 && dist < FLEE_RADIUS {
                 let urgency = 1.0 - dist / FLEE_RADIUS;
                 steer += away.normalize() * settings.max_speed * FLEE_FORCE * urgency;
-            }
-        }
-
-        if settings.predator {
-            if let Some(player_pos) = player_pos {
-                let away = pos - player_pos;
-                let dist = away.length();
-                if dist > 0.0 && dist < FLEE_RADIUS {
-                    let urgency = 1.0 - dist / FLEE_RADIUS;
-                    steer += away.normalize() * settings.max_speed * FLEE_FORCE * urgency;
-                }
-            }
-        } else if let Some((anchor, player_vel)) = player_anchor {
-            // Soft spring keeps the flock centered on the anchor ahead,
-            // wind or no wind. Stragglers match the player's speed and
-            // close gently — no boost, so they never rocket past.
-            let to_anchor = anchor - pos;
-            let dist = to_anchor.length();
-            if dist > FLOCK_REST_RADIUS {
-                let pull = ((dist - FLOCK_REST_RADIUS) * FLOCK_SPRING).min(FLOCK_SPRING_MAX);
-                steer += to_anchor / dist * pull;
-            }
-            if dist > FLOCK_CHASE_RADIUS {
-                let closing = ((dist - FLOCK_CHASE_RADIUS) * FLOCK_CHASE_GAIN)
-                    .min(FLOCK_CHASE_CLOSE_MAX);
-                let chase = player_vel + to_anchor / dist * closing;
-                cap = chase.length();
-                let k = 1.0 - (-FLOCK_CHASE_RESPONSE * dt).exp();
-                velocity.0 = velocity.0.lerp(chase, k);
             }
         }
 
@@ -519,7 +397,7 @@ pub fn flock(
         velocity.0 = velocity
             .0
             .clamp_length_min(settings.min_speed)
-            .clamp_length_max(cap);
+            .clamp_length_max(settings.max_speed);
     }
 }
 
@@ -531,6 +409,8 @@ pub fn move_birds(
     let dt = sim_dt(&time, &settings);
     for (mut transform, velocity) in &mut q {
         transform.translation += velocity.0 * dt;
+        // Hard clamp at the glass; the wall force does the steering.
+        transform.translation = transform.translation.clamp(-TANK_HALF, TANK_HALF);
         if velocity.0.length_squared() > 1e-6 {
             // Basis from velocity: no roll, cone tip follows travel.
             let forward = velocity.0.normalize();
@@ -548,43 +428,70 @@ pub fn move_birds(
     }
 }
 
-/// Rigid chase cam: rotation mirrors the player's facing exactly so turns
-/// never lag; only position springs toward its offset.
-pub fn camera_follow(
-    player: Single<&Transform, (With<Player>, Without<Camera3d>)>,
-    player_velocity: Single<&Velocity, With<Player>>,
-    mut camera: Single<&mut Transform, (With<Camera3d>, Without<Player>)>,
-    rig: Res<CameraRig>,
+/// Keeps SHARK_COUNT hunters in the tank.
+pub fn sync_sharks(
+    mut commands: Commands,
+    sharks: Query<Entity, With<Shark>>,
+    settings: Res<SimSettings>,
+    assets: Res<BirdAssets>,
+) {
+    let current = sharks.iter().count();
+    if current >= SHARK_COUNT {
+        return;
+    }
+    for _ in current..SHARK_COUNT {
+        commands.spawn((
+            Mesh3d(assets.mesh.clone()),
+            MeshMaterial3d(assets.shark_material.clone()),
+            Transform::from_translation(random_position())
+                .with_scale(Vec3::splat(SHARK_SCALE)),
+            Velocity(random_velocity(settings.max_speed)),
+            Shark,
+        ));
+    }
+}
+
+/// Hunters chase the nearest fish at slightly above flock speed.
+pub fn shark_ai(
+    mut q: Query<(&mut Velocity, &Transform), With<Shark>>,
+    fish: Query<&Transform, (With<Velocity>, Without<Shark>)>,
     settings: Res<SimSettings>,
     time: Res<Time>,
 ) {
-    let dir = player_velocity.0.normalize_or_zero();
-    let distance = if settings.predator {
-        PREDATOR_FOLLOW_DISTANCE
-    } else {
-        rig.distance
-    };
-    let desired = player.translation - dir * distance + Vec3::Y * rig.height;
+    let dt = sim_dt(&time, &settings);
+    for (mut velocity, transform) in &mut q {
+        // Nearest fish is the hunt target.
+        let mut target = None;
+        let mut best = f32::MAX;
+        for t in &fish {
+            let d = (t.translation - transform.translation).length();
+            if d < best {
+                best = d;
+                target = Some(t.translation);
+            }
+        }
+        let Some(target) = target else {
+            continue;
+        };
 
-    let t = (rig.stiffness * sim_dt(&time, &settings)).min(1.0);
-    camera.translation = camera.translation.lerp(desired, t);
-
-    // Snap rotation onto the player: rotational lag is what reads as a
-    // disconnected camera.
-    camera.rotation = Transform::from_translation(camera.translation)
-        .looking_at(player.translation, Vec3::Y)
-        .rotation;
+        let max_speed = settings.max_speed * SHARK_SPEED;
+        let desired = (target - transform.translation).normalize_or_zero() * max_speed;
+        let k = (SHARK_STEER * dt).min(1.0);
+        velocity.0 = velocity.0.lerp(desired, k);
+        velocity.0 = velocity
+            .0
+            .clamp_length_min(settings.min_speed)
+            .clamp_length_max(max_speed);
+    }
 }
 
-fn random_position(center: Vec3) -> Vec3 {
+fn random_position() -> Vec3 {
     let mut rng = rand::rng();
-    let dir = Vec3::new(
-        rng.random_range(-1.0..1.0),
-        rng.random_range(-0.4..0.6),
-        rng.random_range(-1.0..1.0),
-    );
-    // Spawn in a shell around the anchor so new birds appear near it.
-    dir.normalize_or_zero() * rng.random_range(0.08..0.3) * WORLD_RADIUS + center
+    Vec3::new(
+        rng.random_range(-TANK_HALF.x..TANK_HALF.x) * 0.8,
+        rng.random_range(-TANK_HALF.y..TANK_HALF.y) * 0.8,
+        rng.random_range(-TANK_HALF.z..TANK_HALF.z) * 0.8,
+    )
 }
 
 fn random_velocity(max_speed: f32) -> Vec3 {
@@ -595,79 +502,4 @@ fn random_velocity(max_speed: f32) -> Vec3 {
         rng.random_range(-1.0..1.0),
     );
     dir.normalize_or_zero() * rng.random_range(max_speed * 0.4..max_speed * 0.8)
-}
-
-/// Spawn offset around `center` at hunter distance.
-fn flank_position(center: Vec3) -> Vec3 {
-    let mut rng = rand::rng();
-    let dir = Vec3::new(
-        rng.random_range(-1.0..1.0),
-        rng.random_range(-0.2..0.5),
-        rng.random_range(-1.0..1.0),
-    );
-    center + dir.normalize_or_zero() * rng.random_range(PREDATOR_SPAWN_RANGE)
-}
-
-/// Keeps PREDATOR_COUNT hunters aloft near the player.
-pub fn sync_predators(
-    mut commands: Commands,
-    predators: Query<Entity, With<Predator>>,
-    player: Option<Single<&Transform, With<Player>>>,
-    settings: Res<SimSettings>,
-    assets: Res<BirdAssets>,
-) {
-    let current = predators.iter().count();
-    if current >= PREDATOR_COUNT {
-        return;
-    }
-    let anchor = player.map(|t| t.translation).unwrap_or(Vec3::ZERO);
-    for _ in current..PREDATOR_COUNT {
-        commands.spawn((
-            Mesh3d(assets.mesh.clone()),
-            MeshMaterial3d(assets.predator_material.clone()),
-            Transform::from_translation(flank_position(anchor))
-                .with_scale(Vec3::splat(PREDATOR_SCALE)),
-            Velocity(random_velocity(settings.max_speed)),
-            Predator,
-        ));
-    }
-}
-
-/// Hunters seek the flock's center at flock speed; strays get recalled
-/// near the player so the threat never leaves the scene.
-pub fn predator_ai(
-    mut q: Query<(&mut Velocity, &mut Transform), (With<Predator>, Without<Player>)>,
-    birds: Query<&Transform, (With<Velocity>, Without<Player>, Without<Predator>)>,
-    player: Single<&Transform, With<Player>>,
-    settings: Res<SimSettings>,
-    time: Res<Time>,
-) {
-    let mut center = Vec3::ZERO;
-    let mut count = 0;
-    for t in &birds {
-        center += t.translation;
-        count += 1;
-    }
-    let center = if count > 0 {
-        center / count as f32
-    } else {
-        player.translation
-    };
-
-    let dt = sim_dt(&time, &settings);
-    for (mut velocity, mut transform) in &mut q {
-        if transform.translation.distance(player.translation) > PREDATOR_RECALL {
-            transform.translation = flank_position(player.translation);
-        }
-        // Swoop-and-peel: stay off the chase cam, hunt from a distance.
-        let standoff = transform.translation - player.translation;
-        let desired = if standoff.length() < PREDATOR_STANDOFF {
-            standoff.normalize_or_zero() * settings.max_speed
-        } else {
-            (center - transform.translation).normalize_or_zero() * settings.max_speed
-        };
-        let k = (PREDATOR_STEER * dt).min(1.0);
-        velocity.0 = velocity.0.lerp(desired, k);
-        velocity.0 = velocity.0.clamp_length_max(settings.max_speed);
-    }
 }
