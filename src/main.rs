@@ -19,9 +19,11 @@ fn main() {
             (
                 sim::player_control,
                 sim::flock,
+                sim::predator_ai,
                 sim::move_birds,
                 sim::camera_follow,
                 sim::sync_flock_size,
+                sim::sync_predators,
                 clouds::sync_cloud_field,
                 clouds::drift_clouds,
                 dither::sync_screen_size,

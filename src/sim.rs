@@ -23,6 +23,13 @@ const FLOCK_CHASE_GAIN: f32 = 0.5;
 const FLOCK_CHASE_CLOSE_MAX: f32 = 8.0;
 const FLOCK_CHASE_RESPONSE: f32 = 6.0;
 const PREDATOR_FOLLOW_DISTANCE: f32 = 24.0;
+const PREDATOR_COUNT: usize = 2;
+const PREDATOR_SCALE: f32 = 2.5;
+const PREDATOR_STEER: f32 = 3.0;
+const PREDATOR_RECALL: f32 = 400.0;
+const PREDATOR_STANDOFF: f32 = 50.0;
+const PREDATOR_SPAWN_RANGE: std::ops::Range<f32> = 250.0..350.0;
+const FLEE_FORCE: f32 = 2.5;
 const MOUSE_SENSITIVITY: f32 = 0.0022;
 const STICK_SENSITIVITY: f32 = 2.4;
 const DEADZONE: f32 = 0.15;
@@ -95,10 +102,15 @@ pub struct Velocity(pub Vec3);
 #[derive(Component)]
 pub struct Player;
 
+/// AI hunter: chases the flock, birds flee it.
+#[derive(Component)]
+pub struct Predator;
+
 #[derive(Resource)]
 pub struct BirdAssets {
     pub mesh: Handle<Mesh>,
     pub material: Handle<StandardMaterial>,
+    pub predator_material: Handle<StandardMaterial>,
 }
 
 /// Chase cam tuning; exposed as dev-menu sliders.
@@ -138,9 +150,15 @@ pub fn setup(
         base_color: Color::srgb(1.0, 0.55, 0.12),
         ..default()
     });
+    let predator_material = materials.add(StandardMaterial {
+        // Dark maroon reads as "hunter" under the dither ramp.
+        base_color: Color::srgb(0.3, 0.07, 0.07),
+        ..default()
+    });
     commands.insert_resource(BirdAssets {
         mesh: mesh.clone(),
         material: material.clone(),
+        predator_material,
     });
 
     let camera = commands
@@ -360,16 +378,24 @@ fn glide_step(velocity: &mut Vec3, flap: bool, wind: Vec3, dt: f32) {
 /// Classic separation / alignment / cohesion plus a soft world boundary and
 /// a flee force when predator mode is on.
 pub fn flock(
-    mut q: Query<(Entity, &mut Velocity, &Transform, Option<&Player>)>,
+    mut q: Query<(
+        Entity,
+        &mut Velocity,
+        &Transform,
+        Option<&Player>,
+        Option<&Predator>,
+    )>,
     settings: Res<SimSettings>,
     time: Res<Time>,
 ) {
     // Snapshot everyone (player included) so the flock can orbit the player
-    // without conflicting borrows.
+    // without conflicting borrows. Predators are tracked separately as
+    // flee threats and stay out of the neighbor snapshot.
     let mut snapshot: Vec<(Entity, Vec3, Vec3)> = Vec::new();
+    let mut predators: Vec<Vec3> = Vec::new();
     let mut player_pos = None;
     let mut player_anchor: Option<(Vec3, Vec3)> = None;
-    for (entity, velocity, transform, maybe_player) in q.iter() {
+    for (entity, velocity, transform, maybe_player, maybe_predator) in q.iter() {
         if maybe_player.is_some() {
             player_pos = Some(transform.translation);
             // Anchor sits ahead of the player so the flock leads the view.
@@ -379,6 +405,10 @@ pub fn flock(
                 velocity.0,
             ));
         }
+        if maybe_predator.is_some() {
+            predators.push(transform.translation);
+            continue;
+        }
         snapshot.push((entity, transform.translation, velocity.0));
     }
 
@@ -386,9 +416,9 @@ pub fn flock(
     let wind = wind_vector(&settings);
     let max_force = settings.max_speed * 2.5;
 
-    for (entity, mut velocity, transform, maybe_player) in &mut q {
-        if maybe_player.is_some() {
-            // The player is steered by player_control, not by the flock.
+    for (entity, mut velocity, transform, maybe_player, maybe_predator) in &mut q {
+        if maybe_player.is_some() || maybe_predator.is_some() {
+            // Player is steered by player_control, predators by predator_ai.
             continue;
         }
         let pos = transform.translation;
@@ -442,13 +472,24 @@ pub fn flock(
         }
 
         let mut cap = settings.max_speed;
+
+        // AI predators scatter nearby birds.
+        for &predator_pos in &predators {
+            let away = pos - predator_pos;
+            let dist = away.length();
+            if dist > 0.0 && dist < FLEE_RADIUS {
+                let urgency = 1.0 - dist / FLEE_RADIUS;
+                steer += away.normalize() * settings.max_speed * FLEE_FORCE * urgency;
+            }
+        }
+
         if settings.predator {
             if let Some(player_pos) = player_pos {
                 let away = pos - player_pos;
                 let dist = away.length();
                 if dist > 0.0 && dist < FLEE_RADIUS {
                     let urgency = 1.0 - dist / FLEE_RADIUS;
-                    steer += away.normalize() * settings.max_speed * 2.5 * urgency;
+                    steer += away.normalize() * settings.max_speed * FLEE_FORCE * urgency;
                 }
             }
         } else if let Some((anchor, player_vel)) = player_anchor {
@@ -554,4 +595,79 @@ fn random_velocity(max_speed: f32) -> Vec3 {
         rng.random_range(-1.0..1.0),
     );
     dir.normalize_or_zero() * rng.random_range(max_speed * 0.4..max_speed * 0.8)
+}
+
+/// Spawn offset around `center` at hunter distance.
+fn flank_position(center: Vec3) -> Vec3 {
+    let mut rng = rand::rng();
+    let dir = Vec3::new(
+        rng.random_range(-1.0..1.0),
+        rng.random_range(-0.2..0.5),
+        rng.random_range(-1.0..1.0),
+    );
+    center + dir.normalize_or_zero() * rng.random_range(PREDATOR_SPAWN_RANGE)
+}
+
+/// Keeps PREDATOR_COUNT hunters aloft near the player.
+pub fn sync_predators(
+    mut commands: Commands,
+    predators: Query<Entity, With<Predator>>,
+    player: Option<Single<&Transform, With<Player>>>,
+    settings: Res<SimSettings>,
+    assets: Res<BirdAssets>,
+) {
+    let current = predators.iter().count();
+    if current >= PREDATOR_COUNT {
+        return;
+    }
+    let anchor = player.map(|t| t.translation).unwrap_or(Vec3::ZERO);
+    for _ in current..PREDATOR_COUNT {
+        commands.spawn((
+            Mesh3d(assets.mesh.clone()),
+            MeshMaterial3d(assets.predator_material.clone()),
+            Transform::from_translation(flank_position(anchor))
+                .with_scale(Vec3::splat(PREDATOR_SCALE)),
+            Velocity(random_velocity(settings.max_speed)),
+            Predator,
+        ));
+    }
+}
+
+/// Hunters seek the flock's center at flock speed; strays get recalled
+/// near the player so the threat never leaves the scene.
+pub fn predator_ai(
+    mut q: Query<(&mut Velocity, &mut Transform), (With<Predator>, Without<Player>)>,
+    birds: Query<&Transform, (With<Velocity>, Without<Player>, Without<Predator>)>,
+    player: Single<&Transform, With<Player>>,
+    settings: Res<SimSettings>,
+    time: Res<Time>,
+) {
+    let mut center = Vec3::ZERO;
+    let mut count = 0;
+    for t in &birds {
+        center += t.translation;
+        count += 1;
+    }
+    let center = if count > 0 {
+        center / count as f32
+    } else {
+        player.translation
+    };
+
+    let dt = sim_dt(&time, &settings);
+    for (mut velocity, mut transform) in &mut q {
+        if transform.translation.distance(player.translation) > PREDATOR_RECALL {
+            transform.translation = flank_position(player.translation);
+        }
+        // Swoop-and-peel: stay off the chase cam, hunt from a distance.
+        let standoff = transform.translation - player.translation;
+        let desired = if standoff.length() < PREDATOR_STANDOFF {
+            standoff.normalize_or_zero() * settings.max_speed
+        } else {
+            (center - transform.translation).normalize_or_zero() * settings.max_speed
+        };
+        let k = (PREDATOR_STEER * dt).min(1.0);
+        velocity.0 = velocity.0.lerp(desired, k);
+        velocity.0 = velocity.0.clamp_length_max(settings.max_speed);
+    }
 }
