@@ -12,7 +12,6 @@ use crate::terrain::Terrain;
 
 const KELP_COUNT: usize = 16;
 const BOULDER_COUNT: usize = 10;
-const RING_COUNT: usize = 4;
 const WRECK_COUNT: usize = 4;
 const CORAL_CLUMPS: usize = 6;
 /// Sine bulge amplitude on the wreck columns' walls.
@@ -38,7 +37,6 @@ pub fn init(
     terrain: &Terrain,
 ) {
     plant_bed(commands, meshes, materials, terrain);
-    spawn_rings(commands, meshes, materials);
 }
 
 /// Plant groves, wrecks, coral, blades and boulders with one shared
@@ -53,6 +51,7 @@ pub fn plant_bed(
     let mut rng = rand::rng();
     let mut taken: Vec<Vec2> = Vec::new();
     spawn_kelp_towers(commands, meshes, materials, terrain, &mut rng, &mut taken);
+    spawn_rings(commands, meshes, materials, &mut rng);
     spawn_wrecks(commands, meshes, materials, terrain, &mut rng, &mut taken);
     spawn_coral(commands, meshes, materials, terrain, &mut rng, &mut taken);
     spawn_kelp(commands, meshes, materials, terrain, &mut rng, &mut taken);
@@ -250,10 +249,12 @@ pub fn sway_kelp(time: Res<Time>, mut q: Query<(&Sway, &mut Transform)>) {
 }
 
 /// Standing stone rings fish swim through; dressing, no avoidance.
+/// Placed on a jittered 2x2 grid so they spread like the groves.
 fn spawn_rings(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
+    rng: &mut impl Rng,
 ) {
     let mesh = meshes.add(TorusMeshBuilder::new(12.0, 16.0).build());
     let material = materials.add(StandardMaterial {
@@ -262,10 +263,9 @@ fn spawn_rings(
         ..default()
     });
 
-    let mut rng = rand::rng();
-    for _ in 0..RING_COUNT {
-        let x = rng.random_range(-TANK_HALF.x + 60.0..TANK_HALF.x - 60.0);
-        let z = rng.random_range(-TANK_HALF.z + 50.0..TANK_HALF.z - 50.0);
+    for spot in grid_spots(2, 2, rng) {
+        let x = -TANK_HALF.x + 60.0 + spot.x * (TANK_HALF.x - 60.0) * 2.0;
+        let z = -TANK_HALF.z + 50.0 + spot.y * (TANK_HALF.z - 50.0) * 2.0;
         let y = rng.random_range(-20.0..40.0);
         // Stand the ring up, then yaw and tilt it.
         let rotation =
@@ -279,6 +279,7 @@ fn spawn_rings(
                 rotation,
                 ..default()
             },
+            Planted,
         ));
     }
 }
