@@ -110,7 +110,10 @@ fn rocky_cylinder(meshes: &mut Assets<Mesh>) -> Handle<Mesh> {
     {
         for vertex in positions.iter_mut() {
             // Bulge radially with height; unit cylinder radius is 0.5.
-            let bump = 1.0 + PILLAR_BUMP * (vertex[1] * 9.0).sin() * (vertex[0] * 7.0 + vertex[2] * 5.0).cos();
+            // Taper the bulge to zero at the caps: a fast angular term
+            // zigzags the rim, which folds the cap into a star fan.
+            let taper = 1.0 - (vertex[1] * 2.0).abs().powi(4);
+            let bump = 1.0 + PILLAR_BUMP * taper * (vertex[1] * 9.0).sin() * (vertex[0] * 7.0 + vertex[2] * 5.0).cos();
             vertex[0] *= bump;
             vertex[2] *= bump;
         }
