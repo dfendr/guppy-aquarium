@@ -14,10 +14,11 @@ fn main() {
             dither::DitherPlugin,
         ))
         .add_systems(Startup, sim::setup)
+        // Follow pick must land before the camera move.
+        .add_systems(Update, (sim::pick_follow, sim::orbit_camera).chain())
         .add_systems(
             Update,
             (
-                sim::orbit_camera,
                 food::drop_food,
                 sim::flock,
                 sim::shark_ai,

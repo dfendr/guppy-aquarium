@@ -10,6 +10,8 @@ rendered with an Obra Dinn style dither. Bevy 0.20, Rust.
 | Orbit camera | Left-drag | Right stick |
 | Zoom | Mouse wheel | Triggers |
 | Feed | Right-click or F | A (South) |
+| Follow a fish | Click it | — |
+| Release follow | Esc or water click | — |
 
 Right-click drops a pellet where the cursor meets the water surface;
 nearby fish break school to eat it. Sharks chase the nearest fish and
@@ -31,7 +33,7 @@ cargo run
 ## Layout
 
 - `src/sim.rs` — flocking, tank bounds, orbit camera, shark AI, obstacle avoidance
-- `src/scenery.rs` — sine-relief seabed, rock pillars, kelp, boulders
+- `src/scenery.rs` — sine-relief seabed, rock pillars, rings, wrecks, coral, kelp, boulders
 - `src/food.rs` — pellet dropping, sinking, TTL
 - `src/dither.rs` — post process plugin (Bayer dither + color ramp)
 - `assets/shaders/dither.wesl` — the dither shader

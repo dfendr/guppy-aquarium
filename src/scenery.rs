@@ -106,7 +106,7 @@ fn spawn_pillars(
 
     let mut rng = rand::rng();
     for _ in 0..PILLAR_COUNT {
-        let radius = rng.random_range(8.0..16.0);
+        let radius = rng.random_range(5.0..10.0);
         let x = rng.random_range(-TANK_HALF.x + 40.0..TANK_HALF.x - 40.0);
         let z = rng.random_range(-TANK_HALF.z + 30.0..TANK_HALF.z - 30.0);
         commands.spawn((
@@ -129,7 +129,7 @@ fn spawn_rings(
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
 ) {
-    let mesh = meshes.add(TorusMeshBuilder::new(18.0, 24.0).build());
+    let mesh = meshes.add(TorusMeshBuilder::new(12.0, 16.0).build());
     let material = materials.add(StandardMaterial {
         base_color: Color::srgb(0.3, 0.33, 0.3),
         ..default()
@@ -172,8 +172,8 @@ fn spawn_wrecks(
     for _ in 0..WRECK_COUNT {
         let x = rng.random_range(-TANK_HALF.x..TANK_HALF.x) * 0.85;
         let z = rng.random_range(-TANK_HALF.z..TANK_HALF.z) * 0.85;
-        let radius = rng.random_range(4.0..8.0);
-        let height = rng.random_range(18.0..36.0);
+        let radius = rng.random_range(3.0..5.0);
+        let height = rng.random_range(12.0..22.0);
         let y = -TANK_HALF.y + ground_height(x, z) + height * 0.3;
         // Tilt around a random horizontal axis; sunk third into the bed.
         let axis = Vec3::new(rng.random_range(-1.0..1.0), 0.0, rng.random_range(-1.0..1.0));
@@ -252,7 +252,7 @@ fn spawn_kelp(
     for _ in 0..KELP_COUNT {
         let x = rng.random_range(-TANK_HALF.x..TANK_HALF.x) * 0.95;
         let z = rng.random_range(-TANK_HALF.z..TANK_HALF.z) * 0.95;
-        let height = rng.random_range(14.0..34.0);
+        let height = rng.random_range(10.0..22.0);
         let y = -TANK_HALF.y + ground_height(x, z) + height / 2.0;
         commands.spawn((
             Mesh3d(mesh.clone()),
@@ -282,7 +282,7 @@ fn spawn_boulders(
     for _ in 0..BOULDER_COUNT {
         let x = rng.random_range(-TANK_HALF.x..TANK_HALF.x) * 0.9;
         let z = rng.random_range(-TANK_HALF.z..TANK_HALF.z) * 0.9;
-        let scale = rng.random_range(3.0..9.0);
+        let scale = rng.random_range(2.0..6.0);
         let y = -TANK_HALF.y + ground_height(x, z) + scale * 0.2;
         commands.spawn((
             Mesh3d(mesh.clone()),

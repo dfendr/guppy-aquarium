@@ -21,7 +21,7 @@ pub fn dev_menu(
         ui.add(egui::Slider::new(&mut settings.flock_size, 10..=1200).text("flock size"));
         // Cross-bound the speed sliders so min never exceeds max.
         let min = settings.min_speed;
-        ui.add(egui::Slider::new(&mut settings.max_speed, min..=80.0).text("max speed"));
+        ui.add(egui::Slider::new(&mut settings.max_speed, min..=120.0).text("max speed"));
         let max = settings.max_speed;
         ui.add(egui::Slider::new(&mut settings.min_speed, 0.0..=max).text("min speed"));
         ui.add(egui::Slider::new(&mut settings.perception, 2.0..=60.0).text("perception"));

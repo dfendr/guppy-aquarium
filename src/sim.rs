@@ -2,7 +2,7 @@
 
 use bevy::ecs::message::MessageReader;
 use bevy::input::mouse::MouseMotion;
-use bevy::prelude::*;
+use bevy::{prelude::*, window::PrimaryWindow};
 use bevy_egui::EguiContexts;
 use rand::Rng;
 
@@ -12,7 +12,7 @@ use crate::scenery;
 use core::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
 /// Tank interior half-extents; fish turn before the glass.
-pub const TANK_HALF: Vec3 = Vec3::new(220.0, 90.0, 140.0);
+pub const TANK_HALF: Vec3 = Vec3::new(130.0, 55.0, 85.0);
 const WALL_MARGIN: f32 = 25.0;
 const WALL_FORCE: f32 = 8.0;
 
@@ -33,8 +33,8 @@ const SHARK_SPEED: f32 = 1.15;
 const SHARK_STEER: f32 = 2.0;
 
 const ORBIT_PITCH_LIMIT: f32 = 1.35;
-const ORBIT_ZOOM_MIN: f32 = 80.0;
-const ORBIT_ZOOM_MAX: f32 = 900.0;
+const ORBIT_ZOOM_MIN: f32 = 50.0;
+const ORBIT_ZOOM_MAX: f32 = 500.0;
 const ZOOM_STEP: f32 = 30.0;
 /// Trigger zoom rate in world units per second.
 const ZOOM_RATE: f32 = 240.0;
@@ -76,7 +76,7 @@ impl Default for SimSettings {
     fn default() -> Self {
         Self {
             flock_size: 300,
-            max_speed: 26.0,
+            max_speed: 44.0,
             min_speed: 10.0,
             perception: 16.0,
             separation: 1.6,
@@ -146,7 +146,7 @@ pub struct CameraRig {
 impl Default for CameraRig {
     fn default() -> Self {
         Self {
-            distance: 380.0,
+            distance: 240.0,
             stiffness: 8.0,
         }
     }
@@ -155,6 +155,15 @@ impl Default for CameraRig {
 /// Orbit bounds, shared with the dev menu so they cannot drift.
 pub const ZOOM_RANGE: std::ops::RangeInclusive<f32> = ORBIT_ZOOM_MIN..=ORBIT_ZOOM_MAX;
 
+/// Max pointer travel (px) that still counts as a click, not a drag.
+const CLICK_SLOP: f32 = 5.0;
+/// Cursor-ray pick radius for a fish.
+const PICK_RADIUS: f32 = 6.0;
+
+/// Third-person target; None orbits the tank center.
+#[derive(Resource, Default)]
+pub struct FollowTarget(pub Option<Entity>);
+
 pub fn setup(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -162,6 +171,7 @@ pub fn setup(
 ) {
     commands.insert_resource(SimSettings::default());
     commands.insert_resource(CameraRig::default());
+    commands.insert_resource(FollowTarget::default());
     food::init(&mut commands, &mut meshes, &mut materials);
 
     let mesh = meshes.add(Cone::default());
@@ -202,14 +212,14 @@ pub fn setup(
         DistanceFog {
             color: Color::srgb(0.12, 0.34, 0.44),
             falloff: FogFalloff::Linear {
-                start: 200.0,
-                end: 1100.0,
+                start: 100.0,
+                end: 700.0,
             },
             ..default()
         },
         DitherSettings::default(),
         // Matches the yaw=0 orbit pose: no first-frame lerp jump.
-        Transform::from_xyz(0.0, 0.0, 380.0).looking_at(Vec3::ZERO, Vec3::Y),
+        Transform::from_xyz(0.0, 0.0, 240.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
 
     // Glass shell: double-sided blend box around the tank.
@@ -276,6 +286,39 @@ pub fn sync_flock_size(
     }
 }
 
+/// Click (not drag) picks a fish to follow; water click or Esc releases.
+pub fn pick_follow(
+    mut contexts: EguiContexts,
+    mut mouse_motion: MessageReader<MouseMotion>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    keys: Res<ButtonInput<KeyCode>>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    camera_q: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
+    fish: Query<(Entity, &Transform), (With<Velocity>, Without<Shark>)>,
+    mut follow: ResMut<FollowTarget>,
+    mut drag_dist: Local<f32>,
+) {
+    let egui_over = contexts
+        .ctx_mut()
+        .map(|ctx| ctx.egui_wants_pointer_input())
+        .unwrap_or(false);
+    if mouse.just_pressed(MouseButton::Left) {
+        *drag_dist = 0.0;
+    }
+    let dragging = mouse.pressed(MouseButton::Left) && !egui_over;
+    for ev in mouse_motion.read() {
+        if dragging {
+            *drag_dist += ev.delta.length();
+        }
+    }
+    if mouse.just_released(MouseButton::Left) && !egui_over && *drag_dist < CLICK_SLOP {
+        follow.0 = pick_fish(&windows, &camera_q, &fish);
+    }
+    if keys.just_pressed(KeyCode::Escape) {
+        follow.0 = None;
+    }
+}
+
 /// Left-drag (or right stick) orbits; wheel (or triggers) zoom.
 pub fn orbit_camera(
     mut contexts: EguiContexts,
@@ -285,6 +328,9 @@ pub fn orbit_camera(
     gamepads: Query<&Gamepad>,
     mut camera: Single<&mut Transform, With<Camera3d>>,
     mut rig: ResMut<CameraRig>,
+    mut follow: ResMut<FollowTarget>,
+    // Without<Camera3d> keeps this disjoint from the mut camera Transform.
+    fish: Query<(Entity, &Transform), (With<Velocity>, Without<Shark>, Without<Camera3d>)>,
     settings: Res<SimSettings>,
     time: Res<Time>,
     mut yaw: Local<f32>,
@@ -338,10 +384,51 @@ pub fn orbit_camera(
 
     let dt = sim_dt(&time, &settings);
     let t = (rig.stiffness * dt).min(1.0);
-    camera.translation = camera.translation.lerp(offset, t);
+    // Follow a fish when picked; a despicked fish falls back to center.
+    let target = match follow.0 {
+        Some(e) => match fish.get(e) {
+            Ok((_, t)) => t.translation,
+            Err(_) => {
+                follow.0 = None;
+                Vec3::ZERO
+            }
+        },
+        None => Vec3::ZERO,
+    };
+    camera.translation = camera.translation.lerp(target + offset, t);
     camera.rotation = Transform::from_translation(camera.translation)
-        .looking_at(Vec3::ZERO, Vec3::Y)
+        .looking_at(target, Vec3::Y)
         .rotation;
+}
+
+/// Nearest fish within PICK_RADIUS of the cursor ray, if any.
+fn pick_fish(
+    windows: &Query<&Window, With<PrimaryWindow>>,
+    camera_q: &Query<(&Camera, &GlobalTransform), With<Camera3d>>,
+    fish: &Query<(Entity, &Transform), (With<Velocity>, Without<Shark>)>,
+) -> Option<Entity> {
+    let Ok(window) = windows.single() else {
+        return None;
+    };
+    let cursor = window.cursor_position()?;
+    let Ok((camera, transform)) = camera_q.single() else {
+        return None;
+    };
+    let ray = camera.viewport_to_world(transform, cursor).ok()?;
+    let dir = Vec3::from(ray.direction);
+    let mut best: Option<(f32, Entity)> = None;
+    for (entity, t) in fish.iter() {
+        let to = t.translation - ray.origin;
+        let along = to.dot(dir);
+        if along < 0.0 {
+            continue;
+        }
+        let off = (to - dir * along).length();
+        if off < PICK_RADIUS && best.map_or(true, |(bo, _)| off < bo) {
+            best = Some((off, entity));
+        }
+    }
+    best.map(|(_, e)| e)
 }
 
 /// Classic separation / alignment / cohesion plus wall avoidance,
@@ -630,3 +717,4 @@ fn random_velocity(max_speed: f32) -> Vec3 {
     );
     dir.normalize_or_zero() * rng.random_range(max_speed * 0.4..max_speed * 0.8)
 }
+
