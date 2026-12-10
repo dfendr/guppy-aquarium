@@ -32,6 +32,7 @@ fn main() {
                 bubbles::move_bubbles,
                 motes::move_motes,
                 sim::move_birds,
+                scenery::sway_kelp,
                 sim::sync_flock_size,
                 sim::sync_sharks,
                 dither::sync_screen_size,

@@ -16,7 +16,7 @@ const BOULDER_COUNT: usize = 10;
 const RING_COUNT: usize = 4;
 const WRECK_COUNT: usize = 4;
 const CORAL_CLUMPS: usize = 6;
-/// Sine bulge amplitude on pillar walls; avoidance adds this margin.
+/// Sine bulge amplitude on rocky walls; avoidance adds this margin.
 const PILLAR_BUMP: f32 = 0.18;
 
 pub fn init(
@@ -25,7 +25,7 @@ pub fn init(
     materials: &mut Assets<StandardMaterial>,
     terrain: &Terrain,
 ) {
-    spawn_pillars(commands, meshes, materials);
+    spawn_kelp_towers(commands, meshes, materials, terrain);
     spawn_rings(commands, meshes, materials);
     spawn_wrecks(commands, meshes, materials, terrain);
     spawn_coral(commands, meshes, materials, terrain);
@@ -77,35 +77,109 @@ fn rocky_cylinder(meshes: &mut Assets<Mesh>) -> Handle<Mesh> {
     meshes.add(mesh)
 }
 
-/// Full-height rock pillars; fish steer around them (see sim::flock).
-fn spawn_pillars(
+/// Sway tuning per stalk; see sway_kelp.
+#[derive(Component)]
+pub struct Sway {
+    /// Horizontal axis the stalk leans around.
+    axis: Vec3,
+    /// Static lean so columns never stand bolt upright.
+    lean: Quat,
+    phase: f32,
+    /// Lean amplitude in radians; water sway is small.
+    amp: f32,
+    /// Sway speed in radians per second.
+    speed: f32,
+}
+
+/// Tapered kelp stalk with its base at y=0, so sway pivots at the
+/// holdfast instead of the stalk centre.
+fn kelp_stalk(meshes: &mut Assets<Mesh>) -> Handle<Mesh> {
+    let mut mesh = Mesh::from(Cylinder::default());
+    if let Some(bevy::mesh::VertexAttributeValues::Float32x3(positions)) =
+        mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION)
+    {
+        for vertex in positions.iter_mut() {
+            // Unit cylinder spans y in [-0.5, 0.5]; root it at 0.
+            let y = vertex[1] + 0.5;
+            vertex[1] = y;
+            // Holdfast flare, then taper to a thin tip.
+            let flare = 1.0 + 0.5 * (1.0 - y).powi(3);
+            let taper = 1.0 - 0.8 * y;
+            let scale = flare * taper;
+            vertex[0] *= scale;
+            vertex[2] *= scale;
+        }
+    }
+    meshes.add(mesh)
+}
+
+/// Giant kelp columns in place of the old rock pillars: fish still
+/// steer around each grove, and the stalks waver with the current.
+fn spawn_kelp_towers(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
+    terrain: &Terrain,
 ) {
-    let mesh = rocky_cylinder(meshes);
+    let mesh = kelp_stalk(meshes);
     let material = materials.add(StandardMaterial {
-        // Dark blue-slate stone: obstacles read against the fog.
-        base_color: Color::srgb(0.12, 0.15, 0.19),
+        // Olive-green stalks, legible against the fog.
+        base_color: Color::srgb(0.2, 0.3, 0.19),
         ..default()
     });
 
     let mut rng = rand::rng();
     for _ in 0..PILLAR_COUNT {
-        let radius = rng.random_range(5.0..10.0);
         let x = rng.random_range(-TANK_HALF.x + 40.0..TANK_HALF.x - 40.0);
         let z = rng.random_range(-TANK_HALF.z + 30.0..TANK_HALF.z - 30.0);
+        let base_y = terrain.surface(x, z) - 3.0;
+        let top = TANK_HALF.y - 5.0;
+        let spread = rng.random_range(5.0..9.0);
+        for _ in 0..rng.random_range(6..10) {
+            let ox = x + rng.random_range(-spread..spread);
+            let oz = z + rng.random_range(-spread..spread);
+            let height = (top - base_y) * rng.random_range(0.85..1.0);
+            let radius = rng.random_range(2.5..4.5);
+            let lean_axis = Vec3::new(rng.random_range(-1.0..1.0), 0.0, rng.random_range(-1.0..1.0));
+            let lean_axis = if lean_axis.length_squared() > 1e-6 {
+                lean_axis.normalize()
+            } else {
+                Vec3::X
+            };
+            commands.spawn((
+                Mesh3d(mesh.clone()),
+                MeshMaterial3d(material.clone()),
+                Transform {
+                    translation: Vec3::new(ox, base_y, oz),
+                    scale: Vec3::new(radius, height, radius),
+                    ..default()
+                },
+                Sway {
+                    axis: lean_axis,
+                    lean: Quat::from_axis_angle(
+                        lean_axis,
+                        rng.random_range(0.05..0.16) * if rng.random_bool(0.5) { 1.0 } else { -1.0 },
+                    ),
+                    phase: rng.random_range(0.0..core::f32::consts::TAU),
+                    amp: rng.random_range(0.03..0.07),
+                    speed: rng.random_range(0.5..1.1),
+                },
+            ));
+        }
+        // Grove marker: fish steer around the cluster, not each stalk.
         commands.spawn((
-            Mesh3d(mesh.clone()),
-            MeshMaterial3d(material.clone()),
-            Transform {
-                translation: Vec3::new(x, 0.0, z),
-                scale: Vec3::new(radius * 2.0, TANK_HALF.y * 2.0, radius * 2.0),
-                ..default()
-            },
-            // Bump margin so fish never scrape the bulges.
-            Obstacle(radius * (1.0 + PILLAR_BUMP)),
+            Obstacle(spread + 4.0),
+            Transform::from_translation(Vec3::new(x, 0.0, z)),
         ));
+    }
+}
+
+/// Gentle underwater waver: each stalk leans on its own slow sine.
+pub fn sway_kelp(time: Res<Time>, mut q: Query<(&Sway, &mut Transform)>) {
+    let t = time.elapsed_secs();
+    for (sway, mut transform) in &mut q {
+        let wave = (t * sway.speed + sway.phase).sin();
+        transform.rotation = sway.lean * Quat::from_axis_angle(sway.axis, sway.amp * wave);
     }
 }
 
