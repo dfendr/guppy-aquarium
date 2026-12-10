@@ -16,17 +16,20 @@ bubbles.
 | Feed | Right-click or F | A (South) |
 | Follow a fish | Click it | — |
 | Release follow | Esc or water click | — |
+| Toggle menu | M | — |
 
 Right-click drops a pellet where the cursor meets the water surface;
 nearby fish break school to eat it. Sharks chase the nearest fish and
 the school scatters around them.
 
-## Dev menu
+## Control menu
 
-The egui window tunes the sim live: flock size, speeds, perception,
-the three flocking weights, time scale, orbit distance and camera
-follow, water current (strength and direction), and the dither look
-(levels, dither amount, palette presets).
+M toggles a dark glass panel of collapsible sections: School (flock
+size, speeds, perception, the three flocking weights, colour match,
+time scale), Camera (orbit distance, follow stiffness), Water (current
+strength and direction), and Look (dither levels, amount, palette
+presets). Drag the panel anywhere; it stays out of the way when
+closed, with a faint "M · menu" hint in the corner.
 
 ## Run
 
