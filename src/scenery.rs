@@ -1,7 +1,10 @@
 //! Aquarium dressing: sine-displaced sand, rock pillars fish steer
 //! around, kelp and boulders on the bed.
 
-use bevy::{mesh::PlaneMeshBuilder, prelude::*};
+use bevy::{
+    mesh::{PlaneMeshBuilder, TorusMeshBuilder},
+    prelude::*,
+};
 use rand::Rng;
 
 use crate::sim::{TANK_HALF, Obstacle};
@@ -12,6 +15,11 @@ const GROUND_SUBDIVISIONS: u32 = 96;
 const PILLAR_COUNT: usize = 6;
 const KELP_COUNT: usize = 24;
 const BOULDER_COUNT: usize = 14;
+const RING_COUNT: usize = 4;
+const WRECK_COUNT: usize = 4;
+const CORAL_CLUMPS: usize = 8;
+/// Sine bulge amplitude on pillar walls; avoidance adds this margin.
+const PILLAR_BUMP: f32 = 0.12;
 
 /// Two-term sine field; kelp and boulders sit on it.
 pub fn ground_height(x: f32, z: f32) -> f32 {
@@ -28,6 +36,9 @@ pub fn init(
 ) {
     spawn_ground(commands, meshes, materials);
     spawn_pillars(commands, meshes, materials);
+    spawn_rings(commands, meshes, materials);
+    spawn_wrecks(commands, meshes, materials);
+    spawn_coral(commands, meshes, materials);
     spawn_kelp(commands, meshes, materials);
     spawn_boulders(commands, meshes, materials);
 }
@@ -65,15 +76,31 @@ fn spawn_ground(
     ));
 }
 
+/// Rocky cylinder: sine-bulged walls so pillars read as stone, not pipe.
+fn rocky_cylinder(meshes: &mut Assets<Mesh>) -> Handle<Mesh> {
+    let mut mesh = Mesh::from(Cylinder::default());
+    if let Some(bevy::mesh::VertexAttributeValues::Float32x3(positions)) =
+        mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION)
+    {
+        for vertex in positions.iter_mut() {
+            // Bulge radially with height; unit cylinder radius is 0.5.
+            let bump = 1.0 + PILLAR_BUMP * (vertex[1] * 9.0).sin() * (vertex[0] * 7.0 + vertex[2] * 5.0).cos();
+            vertex[0] *= bump;
+            vertex[2] *= bump;
+        }
+    }
+    meshes.add(mesh)
+}
+
 /// Full-height rock pillars; fish steer around them (see sim::flock).
 fn spawn_pillars(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
 ) {
-    let mesh = meshes.add(Cylinder::default());
+    let mesh = rocky_cylinder(meshes);
     let material = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.28, 0.24, 0.2),
+        base_color: Color::srgb(0.28, 0.26, 0.23),
         ..default()
     });
 
@@ -90,8 +117,122 @@ fn spawn_pillars(
                 scale: Vec3::new(radius * 2.0, TANK_HALF.y * 2.0, radius * 2.0),
                 ..default()
             },
-            Obstacle(radius),
+            // Bump margin so fish never scrape the bulges.
+            Obstacle(radius * (1.0 + PILLAR_BUMP)),
         ));
+    }
+}
+
+/// Standing stone rings fish swim through; dressing, no avoidance.
+fn spawn_rings(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+) {
+    let mesh = meshes.add(TorusMeshBuilder::new(18.0, 24.0).build());
+    let material = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.3, 0.33, 0.3),
+        ..default()
+    });
+
+    let mut rng = rand::rng();
+    for _ in 0..RING_COUNT {
+        let x = rng.random_range(-TANK_HALF.x + 60.0..TANK_HALF.x - 60.0);
+        let z = rng.random_range(-TANK_HALF.z + 50.0..TANK_HALF.z - 50.0);
+        let y = rng.random_range(-20.0..40.0);
+        // Stand the ring up, then yaw and tilt it.
+        let rotation =
+            Quat::from_rotation_x(core::f32::consts::FRAC_PI_2) * Quat::from_rotation_y(rng.random_range(0.0..core::f32::consts::TAU))
+                * Quat::from_rotation_z(rng.random_range(-0.35..0.35));
+        commands.spawn((
+            Mesh3d(mesh.clone()),
+            MeshMaterial3d(material.clone()),
+            Transform {
+                translation: Vec3::new(x, y, z),
+                rotation,
+                ..default()
+            },
+        ));
+    }
+}
+
+/// Broken columns half-buried in the sand; dressing, no avoidance.
+fn spawn_wrecks(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+) {
+    let mesh = rocky_cylinder(meshes);
+    let material = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.33, 0.3, 0.26),
+        ..default()
+    });
+
+    let mut rng = rand::rng();
+    for _ in 0..WRECK_COUNT {
+        let x = rng.random_range(-TANK_HALF.x..TANK_HALF.x) * 0.85;
+        let z = rng.random_range(-TANK_HALF.z..TANK_HALF.z) * 0.85;
+        let radius = rng.random_range(4.0..8.0);
+        let height = rng.random_range(18.0..36.0);
+        let y = -TANK_HALF.y + ground_height(x, z) + height * 0.3;
+        // Tilt around a random horizontal axis; sunk third into the bed.
+        let axis = Vec3::new(rng.random_range(-1.0..1.0), 0.0, rng.random_range(-1.0..1.0));
+        let axis = if axis.length_squared() > 1e-6 {
+            axis.normalize()
+        } else {
+            Vec3::X
+        };
+        let rotation = Quat::from_axis_angle(axis, rng.random_range(0.25..0.6));
+        commands.spawn((
+            Mesh3d(mesh.clone()),
+            MeshMaterial3d(material.clone()),
+            Transform {
+                translation: Vec3::new(x, y, z),
+                rotation,
+                scale: Vec3::new(radius * 2.0, height, radius * 2.0),
+                ..default()
+            },
+        ));
+    }
+}
+
+/// Coral fans: small cone clusters on the bed; dressing, no avoidance.
+fn spawn_coral(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+) {
+    let mesh = meshes.add(Cone::default());
+    let materials_colors = [
+        Color::srgb(0.62, 0.28, 0.24),
+        Color::srgb(0.7, 0.45, 0.22),
+        Color::srgb(0.55, 0.25, 0.4),
+    ];
+    let coral_materials: Vec<Handle<StandardMaterial>> = materials_colors
+        .into_iter()
+        .map(|color| materials.add(StandardMaterial { base_color: color, ..default() }))
+        .collect();
+
+    let mut rng = rand::rng();
+    for _ in 0..CORAL_CLUMPS {
+        let cx = rng.random_range(-TANK_HALF.x..TANK_HALF.x) * 0.9;
+        let cz = rng.random_range(-TANK_HALF.z..TANK_HALF.z) * 0.9;
+        let base_y = -TANK_HALF.y + ground_height(cx, cz);
+        let material = coral_materials[rng.random_range(0..coral_materials.len())].clone();
+        for _ in 0..rng.random_range(3..6) {
+            let x = cx + rng.random_range(-4.0..4.0);
+            let z = cz + rng.random_range(-4.0..4.0);
+            let height = rng.random_range(3.0..8.0);
+            commands.spawn((
+                Mesh3d(mesh.clone()),
+                MeshMaterial3d(material.clone()),
+                Transform {
+                    translation: Vec3::new(x, base_y + height * 0.4, z),
+                    scale: Vec3::new(height * 0.25, height, height * 0.25),
+                    ..default()
+                },
+            ));
+        }
     }
 }
 
