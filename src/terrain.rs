@@ -16,11 +16,12 @@ use crate::sim::TANK_HALF;
 const CELL: f32 = 3.5;
 /// Iso level; rock is the density < ISO half-space.
 const ISO: f32 = 0.0;
-/// Fixed seeds for the bed shape, so kelp and coral stay planted
-/// across cave regenerations.
-const BED_SEED: u32 = 0x51_7e_d5;
+/// Fixed seeds mixing the bed shape, so mound and ridge fields
+/// stay distinct per bed seed.
 const RIDGE_SEED: u32 = 0x1234_abcd;
 const TEX_SEED: u32 = 0x77aa_1234;
+/// Min gap between mound centres; hills never stack.
+const MOUND_GAP: f32 = 70.0;
 /// Grotto chambers carved into the bed.
 const GROTTO_COUNT: usize = 3;
 /// Depth band under the rock surface where the push starts.
@@ -45,6 +46,8 @@ type Mound = (Vec2, f32, f32);
 
 #[derive(Resource, Clone)]
 pub struct Terrain {
+    /// Bed shape seed; Refresh rerolls it.
+    bed_seed: u32,
     /// Cave layout seed; "New caves" rerolls it.
     cave_seed: u32,
     pub carve_caves: bool,
@@ -107,16 +110,28 @@ fn fbm(seed: u32, p: Vec3, octaves: u32) -> f32 {
     sum / norm
 }
 
-/// Fixed mound layout; dressing stays planted across regenerations.
-fn mound_layout() -> Vec<Mound> {
-    let mut rng = StdRng::seed_from_u64(BED_SEED as u64);
+/// Mound bumps spread apart: rejection sampling keeps hills from
+/// stacking into one uneven ridge.
+fn mound_layout(seed: u32) -> Vec<Mound> {
+    let mut rng = StdRng::seed_from_u64(seed as u64);
+    let mut centres: Vec<Vec2> = Vec::new();
     (0..4)
-        .map(|_| {
-            let center = Vec2::new(
-                rng.random_range(-TANK_HALF.x + 35.0..TANK_HALF.x - 35.0),
-                rng.random_range(-TANK_HALF.z + 30.0..TANK_HALF.z - 30.0),
-            );
-            (center, rng.random_range(14.0..26.0), rng.random_range(18.0..30.0))
+        .filter_map(|_| {
+            for _ in 0..40 {
+                let centre = Vec2::new(
+                    rng.random_range(-TANK_HALF.x + 35.0..TANK_HALF.x - 35.0),
+                    rng.random_range(-TANK_HALF.z + 30.0..TANK_HALF.z - 30.0),
+                );
+                if centres.iter().all(|o| (centre - *o).length() >= MOUND_GAP) {
+                    centres.push(centre);
+                    return Some((
+                        centre,
+                        rng.random_range(14.0..26.0),
+                        rng.random_range(18.0..30.0),
+                    ));
+                }
+            }
+            None
         })
         .collect()
 }
@@ -127,10 +142,12 @@ pub fn init(
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
 ) -> Terrain {
+    let bed_seed = rand::rng().random();
     let mut terrain = Terrain {
+        bed_seed,
         cave_seed: rand::rng().random(),
         carve_caves: true,
-        mounds: mound_layout(),
+        mounds: mound_layout(bed_seed),
         chambers: Vec::new(),
         tunnels: Vec::new(),
         mesh: Handle::default(),
@@ -155,6 +172,13 @@ pub fn init(
 }
 
 impl Terrain {
+    /// Reroll the bed shape, mounds and caves; mesh swaps in place.
+    pub fn reroll(&mut self, meshes: &mut Assets<Mesh>) {
+        self.bed_seed = rand::rng().random();
+        self.mounds = mound_layout(self.bed_seed);
+        self.regenerate(meshes);
+    }
+
     /// Reshuffle caves and swap the mesh in place.
     pub fn regenerate(&mut self, meshes: &mut Assets<Mesh>) {
         self.build_caves();
@@ -170,20 +194,20 @@ impl Terrain {
     /// Bed height at (x, z); rock fills below it.
     pub fn surface(&self, x: f32, z: f32) -> f32 {
         let p = Vec3::new(x, 0.0, z);
-        let mut h = -TANK_HALF.y + 6.0 + fbm(BED_SEED, p * 0.012, 3) * 6.0;
+        let mut h = -TANK_HALF.y + 6.0 + fbm(self.bed_seed, p * 0.012, 3) * 6.0;
         for (center, amp, sigma) in &self.mounds {
             let d2 = (Vec2::new(x, z) - *center).length_squared();
             h += amp * (-d2 / (2.0 * sigma * sigma)).exp();
         }
         // Ridged detail so the rock never reads smooth.
-        h += (1.0 - fbm(BED_SEED ^ RIDGE_SEED, p * 0.03, 2).abs()) * 2.0;
+        h += (1.0 - fbm(self.bed_seed ^ RIDGE_SEED, p * 0.03, 2).abs()) * 2.0;
         h
     }
 
     /// Signed rock field; negative inside rock, positive in open water
     /// and cave voids. Same convention Seb's kernel tests against.
     pub fn density(&self, p: Vec3) -> f32 {
-        let texture = fbm(TEX_SEED, p * 0.05, 2) * 2.5;
+        let texture = fbm(self.bed_seed ^ TEX_SEED, p * 0.05, 2) * 2.5;
         let mut f = p.y - self.surface(p.x, p.z) + texture;
         if !self.carve_caves {
             return f;
@@ -389,6 +413,7 @@ mod tests {
 
     fn bare(carve: bool, chambers: Vec<Chamber>) -> Terrain {
         Terrain {
+            bed_seed: 7,
             cave_seed: 1,
             carve_caves: carve,
             mounds: Vec::new(),

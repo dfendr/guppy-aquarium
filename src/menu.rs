@@ -6,6 +6,7 @@ use bevy_egui::egui;
 use bevy_egui::EguiContexts;
 
 use crate::dither::{DitherSettings, OBRA_RAMP_HIGH, OBRA_RAMP_LOW};
+use crate::scenery;
 use crate::sim::{CameraRig, SimSettings, ZOOM_RANGE};
 use crate::terrain;
 
@@ -25,6 +26,9 @@ pub fn dev_menu(
     mut rig: ResMut<CameraRig>,
     mut terrain: ResMut<terrain::Terrain>,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut commands: Commands,
+    planted: Query<Entity, With<scenery::Planted>>,
     mut cameras: Query<&mut DitherSettings>,
     keys: Res<ButtonInput<KeyCode>>,
     mut open: Local<bool>,
@@ -129,6 +133,15 @@ pub fn dev_menu(
                         }
                         if ui.button("New caves").clicked() {
                             terrain.new_caves(&mut meshes);
+                        }
+                        if ui.button("Refresh scene").clicked() {
+                            // Drop the old planting, reroll the bed,
+                            // regrow everything on the new surface.
+                            for entity in &planted {
+                                commands.entity(entity).despawn();
+                            }
+                            terrain.reroll(&mut meshes);
+                            scenery::plant_bed(&mut commands, &mut meshes, &mut materials, &terrain);
                         }
                     });
                     section(ui, "Look", false, |ui| {

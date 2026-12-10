@@ -1,5 +1,5 @@
-//! Aquarium dressing: sine-displaced sand, rock pillars fish steer
-//! around, kelp and boulders on the bed.
+//! Aquarium dressing: kelp groves, wrecks, coral and boulders
+//! planted on the marching-cubes bed, spread out by min-gap sampling.
 
 use bevy::{
     mesh::TorusMeshBuilder,
@@ -10,14 +10,26 @@ use rand::Rng;
 use crate::sim::{TANK_HALF, Obstacle};
 use crate::terrain::Terrain;
 
-const PILLAR_COUNT: usize = 6;
 const KELP_COUNT: usize = 16;
 const BOULDER_COUNT: usize = 10;
 const RING_COUNT: usize = 4;
 const WRECK_COUNT: usize = 4;
 const CORAL_CLUMPS: usize = 6;
-/// Sine bulge amplitude on rocky walls; avoidance adds this margin.
+/// Sine bulge amplitude on the wreck columns' walls.
 const PILLAR_BUMP: f32 = 0.18;
+/// Min gap between wrecks and the groves already placed.
+const WRECK_GAP: f32 = 50.0;
+/// Min gap between boulder clumps.
+const BOULDER_GAP: f32 = 26.0;
+/// Min gap between coral clumps.
+const CORAL_GAP: f32 = 30.0;
+/// Min gap between single kelp blades.
+const BLADE_GAP: f32 = 12.0;
+
+/// Tags everything plant-bed planting spawns, so Refresh can
+/// despawn and replant the whole dressing in one pass.
+#[derive(Component)]
+pub struct Planted;
 
 pub fn init(
     commands: &mut Commands,
@@ -25,12 +37,62 @@ pub fn init(
     materials: &mut Assets<StandardMaterial>,
     terrain: &Terrain,
 ) {
-    spawn_kelp_towers(commands, meshes, materials, terrain);
+    plant_bed(commands, meshes, materials, terrain);
     spawn_rings(commands, meshes, materials);
-    spawn_wrecks(commands, meshes, materials, terrain);
-    spawn_coral(commands, meshes, materials, terrain);
-    spawn_kelp(commands, meshes, materials, terrain);
-    spawn_boulders(commands, meshes, materials, terrain);
+}
+
+/// Plant groves, wrecks, coral, blades and boulders with one shared
+/// rng and gap list, so big objects never land on each other.
+/// Pub: the menu's Refresh scene calls it after rerolling the bed.
+pub fn plant_bed(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    terrain: &Terrain,
+) {
+    let mut rng = rand::rng();
+    let mut taken: Vec<Vec2> = Vec::new();
+    spawn_kelp_towers(commands, meshes, materials, terrain, &mut rng, &mut taken);
+    spawn_wrecks(commands, meshes, materials, terrain, &mut rng, &mut taken);
+    spawn_coral(commands, meshes, materials, terrain, &mut rng, &mut taken);
+    spawn_kelp(commands, meshes, materials, terrain, &mut rng, &mut taken);
+    spawn_boulders(commands, meshes, materials, terrain, &mut rng, &mut taken);
+}
+
+/// Jittered cell centres in 0..1, one per grid cell: a guaranteed
+/// spread for the big objects, which rejection sampling can miss.
+fn grid_spots(cols: u32, rows: u32, rng: &mut impl Rng) -> Vec<Vec2> {
+    let mut spots = Vec::new();
+    for r in 0..rows {
+        for c in 0..cols {
+            let jitter = 0.35;
+            spots.push(Vec2::new(
+                (c as f32 + 0.5 + rng.random_range(-jitter..jitter)) / cols as f32,
+                (r as f32 + 0.5 + rng.random_range(-jitter..jitter)) / rows as f32,
+            ));
+        }
+    }
+    spots
+}
+
+/// Rejection-sample a spread-out spot; falls back after 60 tries.
+fn scatter_spot(
+    rng: &mut impl Rng,
+    x: std::ops::Range<f32>,
+    z: std::ops::Range<f32>,
+    min_gap: f32,
+    taken: &mut Vec<Vec2>,
+) -> Vec2 {
+    for _ in 0..60 {
+        let p = Vec2::new(rng.random_range(x.clone()), rng.random_range(z.clone()));
+        if taken.iter().all(|q| (p - *q).length() >= min_gap) {
+            taken.push(p);
+            return p;
+        }
+    }
+    let p = Vec2::new(rng.random_range(x.clone()), rng.random_range(z.clone()));
+    taken.push(p);
+    p
 }
 
 /// Faint water volume: an unlit, barely-there tinted box. Unlit keeps
@@ -120,6 +182,8 @@ fn spawn_kelp_towers(
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
     terrain: &Terrain,
+    rng: &mut impl Rng,
+    taken: &mut Vec<Vec2>,
 ) {
     let mesh = kelp_stalk(meshes);
     let material = materials.add(StandardMaterial {
@@ -128,10 +192,10 @@ fn spawn_kelp_towers(
         ..default()
     });
 
-    let mut rng = rand::rng();
-    for _ in 0..PILLAR_COUNT {
-        let x = rng.random_range(-TANK_HALF.x + 40.0..TANK_HALF.x - 40.0);
-        let z = rng.random_range(-TANK_HALF.z + 30.0..TANK_HALF.z - 30.0);
+    for spot in grid_spots(3, 2, rng) {
+        let x = -TANK_HALF.x + 40.0 + spot.x * (TANK_HALF.x - 40.0) * 2.0;
+        let z = -TANK_HALF.z + 30.0 + spot.y * (TANK_HALF.z - 30.0) * 2.0;
+        taken.push(Vec2::new(x, z));
         let base_y = terrain.surface(x, z) - 3.0;
         let top = TANK_HALF.y - 5.0;
         let spread = rng.random_range(5.0..9.0);
@@ -154,6 +218,7 @@ fn spawn_kelp_towers(
                     scale: Vec3::new(radius, height, radius),
                     ..default()
                 },
+                Planted,
                 Sway {
                     axis: lean_axis,
                     lean: Quat::from_axis_angle(
@@ -170,6 +235,7 @@ fn spawn_kelp_towers(
         commands.spawn((
             Obstacle(spread + 4.0),
             Transform::from_translation(Vec3::new(x, 0.0, z)),
+            Planted,
         ));
     }
 }
@@ -223,6 +289,8 @@ fn spawn_wrecks(
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
     terrain: &Terrain,
+    rng: &mut impl Rng,
+    taken: &mut Vec<Vec2>,
 ) {
     let mesh = rocky_cylinder(meshes);
     let material = materials.add(StandardMaterial {
@@ -231,10 +299,16 @@ fn spawn_wrecks(
         ..default()
     });
 
-    let mut rng = rand::rng();
     for _ in 0..WRECK_COUNT {
-        let x = rng.random_range(-TANK_HALF.x..TANK_HALF.x) * 0.85;
-        let z = rng.random_range(-TANK_HALF.z..TANK_HALF.z) * 0.85;
+        // Scatter, not a grid: wrecks must dodge the groves in taken.
+        let spot = scatter_spot(
+            rng,
+            -TANK_HALF.x * 0.85..TANK_HALF.x * 0.85,
+            -TANK_HALF.z * 0.85..TANK_HALF.z * 0.85,
+            WRECK_GAP,
+            taken,
+        );
+        let (x, z) = (spot.x, spot.y);
         let radius = rng.random_range(3.0..5.0);
         let height = rng.random_range(12.0..22.0);
         let y = terrain.surface(x, z) + height * 0.3;
@@ -255,6 +329,7 @@ fn spawn_wrecks(
                 scale: Vec3::new(radius * 2.0, height, radius * 2.0),
                 ..default()
             },
+            Planted,
         ));
     }
 }
@@ -265,6 +340,8 @@ fn spawn_coral(
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
     terrain: &Terrain,
+    rng: &mut impl Rng,
+    taken: &mut Vec<Vec2>,
 ) {
     let mesh = meshes.add(Cone::default());
     let materials_colors = [
@@ -278,10 +355,15 @@ fn spawn_coral(
         .map(|color| materials.add(StandardMaterial { base_color: color, ..default() }))
         .collect();
 
-    let mut rng = rand::rng();
     for _ in 0..CORAL_CLUMPS {
-        let cx = rng.random_range(-TANK_HALF.x..TANK_HALF.x) * 0.9;
-        let cz = rng.random_range(-TANK_HALF.z..TANK_HALF.z) * 0.9;
+        let spot = scatter_spot(
+            rng,
+            -TANK_HALF.x * 0.9..TANK_HALF.x * 0.9,
+            -TANK_HALF.z * 0.9..TANK_HALF.z * 0.9,
+            CORAL_GAP,
+            taken,
+        );
+        let (cx, cz) = (spot.x, spot.y);
         let base_y = terrain.surface(cx, cz);
         let material = coral_materials[rng.random_range(0..coral_materials.len())].clone();
         for _ in 0..rng.random_range(3..6) {
@@ -296,6 +378,7 @@ fn spawn_coral(
                     scale: Vec3::new(height * 0.25, height, height * 0.25),
                     ..default()
                 },
+                Planted,
             ));
         }
     }
@@ -307,6 +390,8 @@ fn spawn_kelp(
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
     terrain: &Terrain,
+    rng: &mut impl Rng,
+    taken: &mut Vec<Vec2>,
 ) {
     let mesh = meshes.add(Cylinder::default());
     let material = materials.add(StandardMaterial {
@@ -315,10 +400,15 @@ fn spawn_kelp(
         ..default()
     });
 
-    let mut rng = rand::rng();
     for _ in 0..KELP_COUNT {
-        let x = rng.random_range(-TANK_HALF.x..TANK_HALF.x) * 0.95;
-        let z = rng.random_range(-TANK_HALF.z..TANK_HALF.z) * 0.95;
+        let spot = scatter_spot(
+            rng,
+            -TANK_HALF.x * 0.95..TANK_HALF.x * 0.95,
+            -TANK_HALF.z * 0.95..TANK_HALF.z * 0.95,
+            BLADE_GAP,
+            taken,
+        );
+        let (x, z) = (spot.x, spot.y);
         let height = rng.random_range(10.0..22.0);
         let y = terrain.surface(x, z) + height / 2.0;
         // Lean with the current instead of standing bolt upright.
@@ -333,6 +423,7 @@ fn spawn_kelp(
                 scale: Vec3::new(1.2, height, 1.2),
                 ..default()
             },
+            Planted,
         ));
     }
 }
@@ -343,6 +434,8 @@ fn spawn_boulders(
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
     terrain: &Terrain,
+    rng: &mut impl Rng,
+    taken: &mut Vec<Vec2>,
 ) {
     let mesh = meshes.add(Sphere::default());
     let material = materials.add(StandardMaterial {
@@ -351,10 +444,15 @@ fn spawn_boulders(
         ..default()
     });
 
-    let mut rng = rand::rng();
     for _ in 0..BOULDER_COUNT {
-        let x = rng.random_range(-TANK_HALF.x..TANK_HALF.x) * 0.9;
-        let z = rng.random_range(-TANK_HALF.z..TANK_HALF.z) * 0.9;
+        let spot = scatter_spot(
+            rng,
+            -TANK_HALF.x * 0.9..TANK_HALF.x * 0.9,
+            -TANK_HALF.z * 0.9..TANK_HALF.z * 0.9,
+            BOULDER_GAP,
+            taken,
+        );
+        let (x, z) = (spot.x, spot.y);
         let scale = rng.random_range(2.0..6.0);
         let y = terrain.surface(x, z) + scale * 0.2;
         commands.spawn((
@@ -366,6 +464,7 @@ fn spawn_boulders(
                 scale: Vec3::new(scale, scale * 0.6, scale),
                 ..default()
             },
+            Planted,
         ));
     }
 }
