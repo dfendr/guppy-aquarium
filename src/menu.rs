@@ -7,6 +7,7 @@ use bevy_egui::EguiContexts;
 
 use crate::dither::{DitherSettings, OBRA_RAMP_HIGH, OBRA_RAMP_LOW};
 use crate::sim::{CameraRig, SimSettings, ZOOM_RANGE};
+use crate::terrain;
 
 /// Key that shows and hides the panel.
 const TOGGLE_KEY: KeyCode = KeyCode::KeyM;
@@ -22,6 +23,8 @@ pub fn dev_menu(
     mut contexts: EguiContexts,
     mut settings: ResMut<SimSettings>,
     mut rig: ResMut<CameraRig>,
+    mut terrain: ResMut<terrain::Terrain>,
+    mut meshes: ResMut<Assets<Mesh>>,
     mut cameras: Query<&mut DitherSettings>,
     keys: Res<ButtonInput<KeyCode>>,
     mut open: Local<bool>,
@@ -119,6 +122,14 @@ pub fn dev_menu(
                             egui::Slider::new(&mut settings.wind_yaw, 0.0..=360.0)
                                 .text("current dir"),
                         );
+                    });
+                    section(ui, "Terrain", false, |ui| {
+                        if ui.checkbox(&mut terrain.carve_caves, "caves").changed() {
+                            terrain.regenerate(&mut meshes);
+                        }
+                        if ui.button("New caves").clicked() {
+                            terrain.new_caves(&mut meshes);
+                        }
                     });
                     section(ui, "Look", false, |ui| {
                         for mut dither in &mut cameras {

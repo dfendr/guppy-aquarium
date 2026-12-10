@@ -1,11 +1,13 @@
 mod bubbles;
 mod dither;
 mod food;
+mod mc_tables;
 mod menu;
 mod meshes;
 mod motes;
 mod scenery;
 mod sim;
+mod terrain;
 
 use bevy::prelude::*;
 

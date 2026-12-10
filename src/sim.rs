@@ -10,6 +10,7 @@ use crate::dither::DitherSettings;
 use crate::food;
 use crate::meshes;
 use crate::scenery;
+use crate::terrain;
 use core::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
 /// Tank interior half-extents; fish turn before the glass.
@@ -213,7 +214,9 @@ pub fn setup(
         fish_materials,
         shark_material,
     });
-    scenery::init(&mut commands, &mut meshes, &mut materials);
+    // Terrain first: scenery plants kelp and coral on its surface.
+    let terrain = terrain::init(&mut commands, &mut meshes, &mut materials);
+    scenery::init(&mut commands, &mut meshes, &mut materials, &terrain);
 
     commands.spawn((
         Camera3d::default(),
@@ -464,6 +467,7 @@ pub fn flock(
     pellets: Query<(Entity, &Transform), With<food::Food>>,
     pillars: Query<(&Transform, &Obstacle), With<Obstacle>>,
     settings: Res<SimSettings>,
+    terrain: Res<crate::terrain::Terrain>,
     time: Res<Time>,
 ) {
     // Snapshot everyone so fish can react without conflicting borrows.
@@ -545,6 +549,9 @@ pub fn flock(
         if over.length_squared() > 0.0 {
             steer -= over * pos.signum() * WALL_FORCE;
         }
+
+        // Bed and cave walls: push along the rock normal.
+        steer += terrain.push(pos);
 
         // Sharks scatter nearby fish.
         for &shark_pos in &sharks {
@@ -649,6 +656,7 @@ pub fn shark_ai(
     fish: Query<&Transform, (With<Velocity>, Without<Shark>)>,
     pillars: Query<(&Transform, &Obstacle), With<Obstacle>>,
     settings: Res<SimSettings>,
+    terrain: Res<crate::terrain::Terrain>,
     time: Res<Time>,
 ) {
     let obstacles = obstacle_positions(pillars);
@@ -681,6 +689,8 @@ pub fn shark_ai(
 
         let k = (SHARK_STEER * dt).min(1.0);
         velocity.0 = velocity.0.lerp(desired, k);
+        // Same bed push as the fish: sharks don't grind rock.
+        velocity.0 += terrain.push(transform.translation) * dt;
         velocity.0 = velocity
             .0
             .clamp_length_min(settings.min_speed)
