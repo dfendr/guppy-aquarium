@@ -13,13 +13,13 @@ const GROUND_FREQ: f32 = 0.008;
 const GROUND_AMP: f32 = 12.0;
 const GROUND_SUBDIVISIONS: u32 = 96;
 const PILLAR_COUNT: usize = 6;
-const KELP_COUNT: usize = 24;
-const BOULDER_COUNT: usize = 14;
+const KELP_COUNT: usize = 16;
+const BOULDER_COUNT: usize = 10;
 const RING_COUNT: usize = 4;
 const WRECK_COUNT: usize = 4;
-const CORAL_CLUMPS: usize = 8;
+const CORAL_CLUMPS: usize = 6;
 /// Sine bulge amplitude on pillar walls; avoidance adds this margin.
-const PILLAR_BUMP: f32 = 0.12;
+const PILLAR_BUMP: f32 = 0.18;
 
 /// Two-term sine field; kelp and boulders sit on it.
 pub fn ground_height(x: f32, z: f32) -> f32 {
@@ -49,8 +49,8 @@ fn spawn_ground(
     materials: &mut Assets<StandardMaterial>,
 ) {
     let mut builder = PlaneMeshBuilder::from_size(Vec2::new(
-        TANK_HALF.x * 2.0 + 160.0,
-        TANK_HALF.z * 2.0 + 160.0,
+        TANK_HALF.x * 2.0 + 600.0,
+        TANK_HALF.z * 2.0 + 600.0,
     ));
     builder.subdivisions_x = GROUND_SUBDIVISIONS;
     builder.subdivisions_z = GROUND_SUBDIVISIONS;
@@ -66,7 +66,8 @@ fn spawn_ground(
     }
 
     let material = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.76, 0.68, 0.5),
+        // Muted warm sand, dimmed by the deep water.
+        base_color: Color::srgb(0.3, 0.28, 0.24),
         ..default()
     });
     commands.spawn((
@@ -100,7 +101,8 @@ fn spawn_pillars(
 ) {
     let mesh = rocky_cylinder(meshes);
     let material = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.28, 0.26, 0.23),
+        // Dark blue-slate stone: obstacles read against the fog.
+        base_color: Color::srgb(0.12, 0.15, 0.19),
         ..default()
     });
 
@@ -131,7 +133,8 @@ fn spawn_rings(
 ) {
     let mesh = meshes.add(TorusMeshBuilder::new(12.0, 16.0).build());
     let material = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.3, 0.33, 0.3),
+        // Weathered teal stone.
+        base_color: Color::srgb(0.18, 0.22, 0.23),
         ..default()
     });
 
@@ -164,7 +167,8 @@ fn spawn_wrecks(
 ) {
     let mesh = rocky_cylinder(meshes);
     let material = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.33, 0.3, 0.26),
+        // Dark sunken timber and stone.
+        base_color: Color::srgb(0.24, 0.22, 0.2),
         ..default()
     });
 
@@ -204,9 +208,10 @@ fn spawn_coral(
 ) {
     let mesh = meshes.add(Cone::default());
     let materials_colors = [
-        Color::srgb(0.62, 0.28, 0.24),
-        Color::srgb(0.7, 0.45, 0.22),
-        Color::srgb(0.55, 0.25, 0.4),
+        // Muted rose, amber, and mauve fans.
+        Color::srgb(0.62, 0.32, 0.34),
+        Color::srgb(0.68, 0.48, 0.3),
+        Color::srgb(0.48, 0.3, 0.42),
     ];
     let coral_materials: Vec<Handle<StandardMaterial>> = materials_colors
         .into_iter()
@@ -244,7 +249,8 @@ fn spawn_kelp(
 ) {
     let mesh = meshes.add(Cylinder::default());
     let material = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.15, 0.4, 0.16),
+        // Deep sea green.
+        base_color: Color::srgb(0.1, 0.32, 0.24),
         ..default()
     });
 
@@ -254,11 +260,15 @@ fn spawn_kelp(
         let z = rng.random_range(-TANK_HALF.z..TANK_HALF.z) * 0.95;
         let height = rng.random_range(10.0..22.0);
         let y = -TANK_HALF.y + ground_height(x, z) + height / 2.0;
+        // Lean with the current instead of standing bolt upright.
+        let lean = Vec3::new(rng.random_range(-0.18..0.18), 0.0, rng.random_range(-0.18..0.18));
+        let rotation = Quat::from_axis_angle(lean.normalize_or_zero(), lean.length());
         commands.spawn((
             Mesh3d(mesh.clone()),
             MeshMaterial3d(material.clone()),
             Transform {
                 translation: Vec3::new(x, y, z),
+                rotation,
                 scale: Vec3::new(1.2, height, 1.2),
                 ..default()
             },
@@ -274,7 +284,8 @@ fn spawn_boulders(
 ) {
     let mesh = meshes.add(Sphere::default());
     let material = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.35, 0.32, 0.28),
+        // Blue-grey bedrock.
+        base_color: Color::srgb(0.22, 0.25, 0.28),
         ..default()
     });
 

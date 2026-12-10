@@ -8,6 +8,7 @@ use rand::Rng;
 
 use crate::dither::DitherSettings;
 use crate::food;
+use crate::meshes;
 use crate::scenery;
 use core::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
@@ -26,7 +27,8 @@ const FEED_PULL: f32 = 2.5;
 const EAT_RADIUS: f32 = 6.0;
 
 const SHARK_COUNT: usize = 2;
-const SHARK_SCALE: f32 = 2.5;
+/// Sharks read larger than fish: longer mesh times a bigger scale.
+const SHARK_SCALE: f32 = 4.0;
 /// Seb's fish hold ~1% of the flock frame; ours were 0.2%.
 const FISH_SCALE: f32 = 4.0;
 const SHARK_SPEED: f32 = 1.15;
@@ -119,6 +121,7 @@ const BODY_RADIUS: f32 = 2.0;
 #[derive(Resource)]
 pub struct BirdAssets {
     pub mesh: Handle<Mesh>,
+    pub shark_mesh: Handle<Mesh>,
     pub fish_materials: Vec<Handle<StandardMaterial>>,
     pub shark_material: Handle<StandardMaterial>,
 }
@@ -127,8 +130,8 @@ pub struct BirdAssets {
 #[derive(Component)]
 pub struct Colour(pub f32);
 
-/// Red and blue families; index i maps to fish_materials[i].
-const PALETTE_HUES: [f32; 6] = [350.0, 2.0, 8.0, 205.0, 215.0, 227.0];
+/// Sunset gold and teal families; fish school with nearby hues only.
+const PALETTE_HUES: [f32; 6] = [38.0, 22.0, 352.0, 176.0, 192.0, 214.0];
 
 /// Wraparound hue gap in degrees.
 fn hue_gap(a: f32, b: f32) -> f32 {
@@ -146,7 +149,7 @@ pub struct CameraRig {
 impl Default for CameraRig {
     fn default() -> Self {
         Self {
-            distance: 240.0,
+            distance: 200.0,
             stiffness: 8.0,
         }
     }
@@ -159,6 +162,13 @@ pub const ZOOM_RANGE: std::ops::RangeInclusive<f32> = ORBIT_ZOOM_MIN..=ORBIT_ZOO
 const CLICK_SLOP: f32 = 5.0;
 /// Cursor-ray pick radius for a fish.
 const PICK_RADIUS: f32 = 6.0;
+
+/// Seconds without input before the screensaver drift begins.
+const IDLE_DELAY: f32 = 8.0;
+/// Seconds the drift takes to ease up to full rate.
+const IDLE_RAMP: f32 = 6.0;
+/// Full-rate drift speed (radians per second).
+const IDLE_YAW_RATE: f32 = 0.03;
 
 /// Third-person target; None orbits the tank center.
 #[derive(Resource, Default)]
@@ -174,24 +184,31 @@ pub fn setup(
     commands.insert_resource(FollowTarget::default());
     food::init(&mut commands, &mut meshes, &mut materials);
 
-    let mesh = meshes.add(Cone::default());
-    // Red and blue shades only; fish school with nearby hues.
+    let mesh = meshes::fish_mesh(&mut meshes);
+    let shark_mesh = meshes::shark_mesh(&mut meshes);
+    // Muted tropical shades with a faint self-glow, so fish stay
+    // legible in the deep fog.
     let fish_materials: Vec<Handle<StandardMaterial>> = PALETTE_HUES
         .iter()
         .map(|&hue| {
             materials.add(StandardMaterial {
-                base_color: Color::hsv(hue, 0.95, 0.85),
+                base_color: Color::hsv(hue, 0.65, 0.92),
+                // Emissive wants linear; .into() converts from sRGB.
+                emissive: Color::hsv(hue, 0.7, 0.3).into(),
+                double_sided: true,
                 ..default()
             })
         })
         .collect();
     let shark_material = materials.add(StandardMaterial {
-        // Near-black navy: a silhouette against the water.
-        base_color: Color::srgb(0.05, 0.08, 0.13),
+        // Near-black slate: a silhouette against the water.
+        base_color: Color::srgb(0.06, 0.09, 0.14),
+        double_sided: true,
         ..default()
     });
     commands.insert_resource(BirdAssets {
         mesh: mesh.clone(),
+        shark_mesh: shark_mesh.clone(),
         fish_materials,
         shark_material,
     });
@@ -200,8 +217,8 @@ pub fn setup(
     commands.spawn((
         Camera3d::default(),
         Camera {
-            // Deep water teal; the dither pass restyles it.
-            clear_color: Color::srgb(0.12, 0.34, 0.44).into(),
+            // Deep indigo water; the dither pass restyles it.
+            clear_color: Color::srgb(0.02, 0.08, 0.14).into(),
             ..default()
         },
         Projection::Perspective(PerspectiveProjection {
@@ -210,22 +227,22 @@ pub fn setup(
         }),
         // Underwater depth cue.
         DistanceFog {
-            color: Color::srgb(0.12, 0.34, 0.44),
+            color: Color::srgb(0.02, 0.08, 0.14),
             falloff: FogFalloff::Linear {
-                start: 100.0,
-                end: 700.0,
+                start: 130.0,
+                end: 620.0,
             },
             ..default()
         },
         DitherSettings::default(),
         // Matches the yaw=0 orbit pose: no first-frame lerp jump.
-        Transform::from_xyz(0.0, 0.0, 240.0).looking_at(Vec3::ZERO, Vec3::Y),
+        Transform::from_xyz(0.0, 0.0, 200.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
 
     // Glass shell: double-sided blend box around the tank.
     let glass_mesh = meshes.add(Cuboid::default());
     let glass_material = materials.add(StandardMaterial {
-        base_color: Color::srgba(0.55, 0.78, 0.88, 0.06),
+        base_color: Color::srgba(0.6, 0.85, 0.95, 0.04),
         alpha_mode: AlphaMode::Blend,
         double_sided: true,
         ..default()
@@ -241,15 +258,17 @@ pub fn setup(
 
     commands.spawn((
         DirectionalLight {
-            illuminance: 2_500.0,
+            // Cool sunlight filtered down through the water column.
+            illuminance: 2_200.0,
+            color: Color::srgb(0.8, 0.92, 1.0),
             ..default()
         },
         Transform::from_rotation(Quat::from_euler(EulerRot::XYZ, -1.0, 0.5, 0.0)),
     ));
 
     commands.spawn(AmbientLight {
-        color: Color::srgb(0.55, 0.7, 0.85),
-        brightness: 0.35,
+        color: Color::srgb(0.35, 0.5, 0.65),
+        brightness: 0.45,
         ..default()
     });
 }
@@ -335,6 +354,7 @@ pub fn orbit_camera(
     time: Res<Time>,
     mut yaw: Local<f32>,
     mut pitch: Local<f32>,
+    mut idle: Local<f32>,
 ) {
     let egui_over = contexts
         .ctx_mut()
@@ -342,7 +362,11 @@ pub fn orbit_camera(
         .unwrap_or(false);
     let dragging = mouse.pressed(MouseButton::Left) && !egui_over;
 
+    let mut active = mouse.just_pressed(MouseButton::Left)
+        || mouse.just_pressed(MouseButton::Right)
+        || mouse.just_pressed(MouseButton::Middle);
     for ev in mouse_motion.read() {
+        active = true;
         if !dragging {
             continue;
         }
@@ -351,6 +375,7 @@ pub fn orbit_camera(
     }
 
     for ev in wheel.read() {
+        active = true;
         rig.distance -= ev.y * ZOOM_STEP;
     }
 
@@ -359,21 +384,34 @@ pub fn orbit_camera(
         let rx = gamepad.get(GamepadAxis::RightStickX).unwrap_or(0.0);
         let ry = gamepad.get(GamepadAxis::RightStickY).unwrap_or(0.0);
         if rx.abs() > DEADZONE {
+            active = true;
             *yaw -= rx * STICK_SENSITIVITY * dt;
         }
         if ry.abs() > DEADZONE {
+            active = true;
             *pitch -= ry * STICK_SENSITIVITY * dt;
         }
         if let Some(trigger) = gamepad.get(GamepadButton::RightTrigger2) {
+            active = true;
             rig.distance += trigger * ZOOM_RATE * dt;
         }
         if let Some(trigger) = gamepad.get(GamepadButton::LeftTrigger2) {
+            active = true;
             rig.distance -= trigger * ZOOM_RATE * dt;
         }
     }
     rig.distance = rig.distance.clamp(ORBIT_ZOOM_MIN, ORBIT_ZOOM_MAX);
 
     *pitch = pitch.clamp(-ORBIT_PITCH_LIMIT, ORBIT_PITCH_LIMIT);
+
+    // Screensaver drift: a slow orbit that eases in when idle.
+    if active {
+        *idle = 0.0;
+    } else {
+        *idle += dt;
+    }
+    let ramp = ((*idle - IDLE_DELAY) / IDLE_RAMP).clamp(0.0, 1.0);
+    *yaw += ramp * ramp * IDLE_YAW_RATE * dt;
 
     // yaw=0 sits on +Z, matching the spawn pose.
     let offset = Vec3::new(
@@ -580,7 +618,7 @@ pub fn move_birds(
         // Hard clamp at the glass; the wall force does the steering.
         transform.translation = transform.translation.clamp(-TANK_HALF, TANK_HALF);
         if velocity.0.length_squared() > 1e-6 {
-            // Basis from velocity: no roll, cone tip follows travel.
+            // Basis from velocity: no roll; mesh forward is +Z.
             let forward = velocity.0.normalize();
             let right = Vec3::Y.cross(forward);
             let right = if right.length_squared() < 1e-6 {
@@ -589,9 +627,8 @@ pub fn move_birds(
                 right.normalize()
             };
             let up = forward.cross(right);
-            // Cone primitive points +Y; map it onto +Z before orienting.
-            transform.rotation = Quat::from_mat3(&Mat3::from_cols(right, up, forward))
-                * Quat::from_rotation_x(core::f32::consts::FRAC_PI_2);
+            transform.rotation =
+                Quat::from_mat3(&Mat3::from_cols(right, up, forward));
         }
     }
 }
@@ -609,7 +646,7 @@ pub fn sync_sharks(
     }
     for _ in current..SHARK_COUNT {
         commands.spawn((
-            Mesh3d(assets.mesh.clone()),
+            Mesh3d(assets.shark_mesh.clone()),
             MeshMaterial3d(assets.shark_material.clone()),
             Transform::from_translation(random_position())
                 .with_scale(Vec3::splat(SHARK_SCALE)),

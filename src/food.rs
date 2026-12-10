@@ -36,7 +36,9 @@ pub fn init(
     commands.insert_resource(FoodAssets {
         mesh: meshes.add(Sphere::default()),
         material: materials.add(StandardMaterial {
-            base_color: Color::srgb(0.85, 0.5, 0.22),
+            // Warm glow so the drop point reads through the fog.
+            base_color: Color::srgb(0.9, 0.62, 0.32),
+            emissive: Color::srgb(0.5, 0.28, 0.1).into(),
             ..default()
         }),
     });
