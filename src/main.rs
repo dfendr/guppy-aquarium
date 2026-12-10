@@ -1,6 +1,7 @@
 mod dither;
 mod food;
 mod menu;
+mod scenery;
 mod sim;
 
 use bevy::prelude::*;

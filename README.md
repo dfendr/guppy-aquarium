@@ -30,7 +30,8 @@ cargo run
 
 ## Layout
 
-- `src/sim.rs` — flocking, tank bounds, orbit camera, shark AI
+- `src/sim.rs` — flocking, tank bounds, orbit camera, shark AI, obstacle avoidance
+- `src/scenery.rs` — sine-relief seabed, rock pillars, kelp, boulders
 - `src/food.rs` — pellet dropping, sinking, TTL
 - `src/dither.rs` — post process plugin (Bayer dither + color ramp)
 - `assets/shaders/dither.wesl` — the dither shader

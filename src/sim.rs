@@ -8,6 +8,8 @@ use rand::Rng;
 
 use crate::dither::DitherSettings;
 use crate::food;
+use crate::scenery;
+use core::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
 /// Tank interior half-extents; fish turn before the glass.
 pub const TANK_HALF: Vec3 = Vec3::new(220.0, 90.0, 140.0);
@@ -90,10 +92,30 @@ pub struct Velocity(pub Vec3);
 #[derive(Component)]
 pub struct Shark;
 
+/// Full-height rock pillar; fish steer around it (Seb Lague port).
+#[derive(Component)]
+pub struct Obstacle(pub f32);
+
+/// Seb Lague's candidate steer directions: +-45/90/135 degrees and back.
+const AVOID_ANGLES: [f32; 7] = [
+    FRAC_PI_4,
+    -FRAC_PI_4,
+    FRAC_PI_2,
+    -FRAC_PI_2,
+    3.0 * FRAC_PI_4,
+    -3.0 * FRAC_PI_4,
+    PI,
+];
+const AVOID_DIST: f32 = 45.0;
+const AVOID_WEIGHT: f32 = 2.5;
+/// Sphere-cast stand-in: fish body radius for obstacle probes.
+const BODY_RADIUS: f32 = 2.0;
+
 #[derive(Resource)]
 pub struct BirdAssets {
     pub mesh: Handle<Mesh>,
-    pub material: Handle<StandardMaterial>,
+    /// Vivid school colors; each fish picks one at random.
+    pub fish_materials: Vec<Handle<StandardMaterial>>,
     pub shark_material: Handle<StandardMaterial>,
 }
 
@@ -126,20 +148,28 @@ pub fn setup(
     food::init(&mut commands, &mut meshes, &mut materials);
 
     let mesh = meshes.add(Cone::default());
-    let material = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.93, 0.93, 0.96),
-        ..default()
-    });
+    // Vivid school palette; dark water makes them pop.
+    let fish_materials: Vec<Handle<StandardMaterial>> = [
+        Color::srgb(1.0, 0.45, 0.1),
+        Color::srgb(0.95, 0.8, 0.15),
+        Color::srgb(0.9, 0.2, 0.15),
+        Color::srgb(0.25, 0.65, 0.95),
+        Color::srgb(0.92, 0.92, 0.95),
+    ]
+    .into_iter()
+    .map(|color| materials.add(StandardMaterial { base_color: color, ..default() }))
+    .collect();
     let shark_material = materials.add(StandardMaterial {
-        // Dark slate reads as "hunter" under the dither ramp.
-        base_color: Color::srgb(0.18, 0.22, 0.27),
+        // Near-black navy: a silhouette against the water.
+        base_color: Color::srgb(0.05, 0.08, 0.13),
         ..default()
     });
     commands.insert_resource(BirdAssets {
         mesh: mesh.clone(),
-        material: material.clone(),
+        fish_materials,
         shark_material,
     });
+    scenery::init(&mut commands, &mut meshes, &mut materials);
 
     commands.spawn((
         Camera3d::default(),
@@ -175,25 +205,10 @@ pub fn setup(
         ..default()
     });
     commands.spawn((
-        Mesh3d(glass_mesh.clone()),
+        Mesh3d(glass_mesh),
         MeshMaterial3d(glass_material),
         Transform {
             scale: TANK_HALF * 2.0,
-            ..default()
-        },
-    ));
-
-    // Sand bed under the tank.
-    let floor_material = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.72, 0.66, 0.5),
-        ..default()
-    });
-    commands.spawn((
-        Mesh3d(glass_mesh),
-        MeshMaterial3d(floor_material),
-        Transform {
-            translation: Vec3::new(0.0, -TANK_HALF.y - 3.0, 0.0),
-            scale: Vec3::new(TANK_HALF.x * 2.0 + 120.0, 6.0, TANK_HALF.z * 2.0 + 120.0),
             ..default()
         },
     ));
@@ -225,9 +240,12 @@ pub fn sync_flock_size(
 
     if current < target {
         for _ in current..target {
+            let mut rng = rand::rng();
+            let material =
+                assets.fish_materials[rng.random_range(0..assets.fish_materials.len())].clone();
             commands.spawn((
                 Mesh3d(assets.mesh.clone()),
-                MeshMaterial3d(assets.material.clone()),
+                MeshMaterial3d(material),
                 Transform::from_translation(random_position()),
                 Velocity(random_velocity(settings.max_speed)),
             ));
@@ -315,6 +333,7 @@ pub fn flock(
     mut commands: Commands,
     mut q: Query<(Entity, &mut Velocity, &Transform, Option<&Shark>)>,
     pellets: Query<(Entity, &Transform), With<food::Food>>,
+    pillars: Query<(&Transform, &Obstacle), With<Obstacle>>,
     settings: Res<SimSettings>,
     time: Res<Time>,
 ) {
@@ -333,6 +352,7 @@ pub fn flock(
         .iter()
         .map(|(e, t)| (e, t.translation))
         .collect();
+    let obstacles = obstacle_positions(pillars);
 
     let dt = sim_dt(&time, &settings);
     let current = wind_vector(&settings);
@@ -398,6 +418,16 @@ pub fn flock(
             if dist > 0.0 && dist < FLEE_RADIUS {
                 let urgency = 1.0 - dist / FLEE_RADIUS;
                 steer += away.normalize() * settings.max_speed * FLEE_FORCE * urgency;
+            }
+        }
+
+        // Seb Lague port: when the heading is blocked, steer toward
+        // the first clear candidate direction.
+        let heading = Vec2::new(velocity.0.x, velocity.0.z);
+        if heading.length_squared() > 1e-6 {
+            if let Some(dir) = avoid_dir(pos, heading.normalize(), &obstacles) {
+                let desired = Vec3::new(dir.x, 0.0, dir.y) * settings.max_speed;
+                steer += (desired - velocity.0).clamp_length_max(max_force) * AVOID_WEIGHT;
             }
         }
 
@@ -483,9 +513,12 @@ pub fn sync_sharks(
 pub fn shark_ai(
     mut q: Query<(&mut Velocity, &Transform), With<Shark>>,
     fish: Query<&Transform, (With<Velocity>, Without<Shark>)>,
+    pillars: Query<(&Transform, &Obstacle), With<Obstacle>>,
     settings: Res<SimSettings>,
     time: Res<Time>,
 ) {
+    let obstacles = obstacle_positions(pillars);
+
     let dt = sim_dt(&time, &settings);
     for (mut velocity, transform) in &mut q {
         // Nearest fish is the hunt target.
@@ -503,7 +536,15 @@ pub fn shark_ai(
         };
 
         let max_speed = settings.max_speed * SHARK_SPEED;
-        let desired = (target - transform.translation).normalize_or_zero() * max_speed;
+        // Same pillar probe as the fish: never hunt head-on into rock.
+        let heading = Vec2::new(velocity.0.x, velocity.0.z);
+        let mut desired = (target - transform.translation).normalize_or_zero() * max_speed;
+        if heading.length_squared() > 1e-6 {
+            if let Some(dir) = avoid_dir(transform.translation, heading.normalize(), &obstacles) {
+                desired = Vec3::new(dir.x, 0.0, dir.y) * max_speed;
+            }
+        }
+
         let k = (SHARK_STEER * dt).min(1.0);
         velocity.0 = velocity.0.lerp(desired, k);
         velocity.0 = velocity
@@ -511,6 +552,41 @@ pub fn shark_ai(
             .clamp_length_min(settings.min_speed)
             .clamp_length_max(max_speed);
     }
+}
+
+/// Flatten pillars into (center_xz, radius) for probes.
+fn obstacle_positions(pillars: Query<(&Transform, &Obstacle), With<Obstacle>>) -> Vec<(Vec2, f32)> {
+    pillars
+        .iter()
+        .map(|(t, o)| (t.translation.xz(), o.0))
+        .collect()
+}
+
+/// Seb Lague's sphere cast: when `heading` is blocked, the first clear
+/// detour direction; None when clear or all candidates fail.
+fn avoid_dir(pos: Vec3, heading: Vec2, obstacles: &[(Vec2, f32)]) -> Option<Vec2> {
+    if path_clear(pos, heading, obstacles) {
+        return None;
+    }
+    AVOID_ANGLES
+        .iter()
+        .map(|&angle| Vec2::from_angle(angle).rotate(heading))
+        .find(|&dir| path_clear(pos, dir, obstacles))
+}
+
+/// True when probes along `dir` stay clear of every pillar. Seb Lague's
+/// sphere cast, done analytically.
+fn path_clear(pos: Vec3, dir: Vec2, obstacles: &[(Vec2, f32)]) -> bool {
+    let start = Vec2::new(pos.x, pos.z);
+    for t in [AVOID_DIST / 3.0, AVOID_DIST * 2.0 / 3.0, AVOID_DIST] {
+        let probe = start + dir * t;
+        for &(center, radius) in obstacles {
+            if (probe - center).length() < radius + BODY_RADIUS {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 fn random_position() -> Vec3 {
