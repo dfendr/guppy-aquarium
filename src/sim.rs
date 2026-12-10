@@ -239,22 +239,8 @@ pub fn setup(
         Transform::from_xyz(0.0, 0.0, 200.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
 
-    // Glass shell: double-sided blend box around the tank.
-    let glass_mesh = meshes.add(Cuboid::default());
-    let glass_material = materials.add(StandardMaterial {
-        base_color: Color::srgba(0.6, 0.85, 0.95, 0.04),
-        alpha_mode: AlphaMode::Blend,
-        double_sided: true,
-        ..default()
-    });
-    commands.spawn((
-        Mesh3d(glass_mesh),
-        MeshMaterial3d(glass_material),
-        Transform {
-            scale: TANK_HALF * 2.0,
-            ..default()
-        },
-    ));
+    // Glass shell: faint unlit cube marks the water volume.
+    scenery::water_volume(&mut commands, &mut meshes, &mut materials);
 
     commands.spawn((
         DirectionalLight {

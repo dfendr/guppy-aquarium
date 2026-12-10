@@ -43,6 +43,31 @@ pub fn init(
     spawn_boulders(commands, meshes, materials);
 }
 
+/// Faint water volume: an unlit, barely-there tinted box. Unlit keeps
+/// every face at one opacity, so no side reads as a light-angle sheet
+/// the way a lit blend cuboid does.
+pub fn water_volume(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+) {
+    let material = materials.add(StandardMaterial {
+        base_color: Color::srgba(0.3, 0.62, 0.75, 0.05),
+        unlit: true,
+        alpha_mode: AlphaMode::Blend,
+        double_sided: true,
+        ..default()
+    });
+    commands.spawn((
+        Mesh3d(meshes.add(Cuboid::default())),
+        MeshMaterial3d(material),
+        Transform {
+            scale: TANK_HALF * 2.0,
+            ..default()
+        },
+    ));
+}
+
 fn spawn_ground(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,

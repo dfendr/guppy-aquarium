@@ -3,6 +3,7 @@ mod dither;
 mod food;
 mod menu;
 mod meshes;
+mod motes;
 mod scenery;
 mod sim;
 
@@ -16,7 +17,7 @@ fn main() {
             dither::DitherPlugin,
         ))
         .add_systems(Startup, sim::setup)
-        .add_systems(Startup, bubbles::init)
+        .add_systems(Startup, (bubbles::init, motes::init))
         // Follow pick must land before the camera move.
         .add_systems(Update, (sim::pick_follow, sim::orbit_camera).chain())
         .add_systems(
@@ -27,6 +28,7 @@ fn main() {
                 sim::shark_ai,
                 food::move_food,
                 bubbles::move_bubbles,
+                motes::move_motes,
                 sim::move_birds,
                 sim::sync_flock_size,
                 sim::sync_sharks,
