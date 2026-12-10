@@ -65,6 +65,8 @@ pub struct SimSettings {
     pub separation: f32,
     pub alignment: f32,
     pub cohesion: f32,
+    /// Hue gap (degrees) within which fish still school together.
+    pub colour_match: f32,
     pub time_scale: f32,
     pub wind_strength: f32,
     pub wind_yaw: f32,
@@ -80,6 +82,7 @@ impl Default for SimSettings {
             separation: 1.6,
             alignment: 1.0,
             cohesion: 0.8,
+            colour_match: 20.0,
             time_scale: 1.0,
             wind_strength: 4.0,
             wind_yaw: 35.0,
@@ -116,9 +119,21 @@ const BODY_RADIUS: f32 = 2.0;
 #[derive(Resource)]
 pub struct BirdAssets {
     pub mesh: Handle<Mesh>,
-    /// Vivid school colors; each fish picks one at random.
     pub fish_materials: Vec<Handle<StandardMaterial>>,
     pub shark_material: Handle<StandardMaterial>,
+}
+
+/// Palette hue in degrees; fish school with nearby shades only.
+#[derive(Component)]
+pub struct Colour(pub f32);
+
+/// Red and blue families; index i maps to fish_materials[i].
+const PALETTE_HUES: [f32; 6] = [350.0, 2.0, 8.0, 205.0, 215.0, 227.0];
+
+/// Wraparound hue gap in degrees.
+fn hue_gap(a: f32, b: f32) -> f32 {
+    let d = (a - b).abs() % 360.0;
+    d.min(360.0 - d)
 }
 
 /// Orbit cam tuning; exposed as dev-menu sliders.
@@ -150,12 +165,10 @@ pub fn setup(
     food::init(&mut commands, &mut meshes, &mut materials);
 
     let mesh = meshes.add(Cone::default());
-    // Seb Lague look: every fish a random vivid hue on dark water.
-    const PALETTE_SIZE: usize = 12;
-    let fish_materials: Vec<Handle<StandardMaterial>> = (0..PALETTE_SIZE)
-        .map(|i| {
-            // Bevy hue is degrees, 0..360.
-            let hue = i as f32 * 360.0 / PALETTE_SIZE as f32;
+    // Red and blue shades only; fish school with nearby hues.
+    let fish_materials: Vec<Handle<StandardMaterial>> = PALETTE_HUES
+        .iter()
+        .map(|&hue| {
             materials.add(StandardMaterial {
                 base_color: Color::hsv(hue, 0.95, 0.85),
                 ..default()
@@ -244,14 +257,14 @@ pub fn sync_flock_size(
     if current < target {
         for _ in current..target {
             let mut rng = rand::rng();
-            let material =
-                assets.fish_materials[rng.random_range(0..assets.fish_materials.len())].clone();
+            let idx = rng.random_range(0..assets.fish_materials.len());
             commands.spawn((
                 Mesh3d(assets.mesh.clone()),
-                MeshMaterial3d(material),
+                MeshMaterial3d(assets.fish_materials[idx].clone()),
                 Transform::from_translation(random_position())
                     .with_scale(Vec3::splat(FISH_SCALE)),
                 Velocity(random_velocity(settings.max_speed)),
+                Colour(PALETTE_HUES[idx]),
             ));
         }
     } else if current > target {
@@ -335,7 +348,7 @@ pub fn orbit_camera(
 /// shark flee, and food seeking.
 pub fn flock(
     mut commands: Commands,
-    mut q: Query<(Entity, &mut Velocity, &Transform, Option<&Shark>)>,
+    mut q: Query<(Entity, &mut Velocity, &Transform, Option<&Shark>, Option<&Colour>)>,
     pellets: Query<(Entity, &Transform), With<food::Food>>,
     pillars: Query<(&Transform, &Obstacle), With<Obstacle>>,
     settings: Res<SimSettings>,
@@ -343,14 +356,15 @@ pub fn flock(
 ) {
     // Snapshot everyone so fish can react without conflicting borrows.
     // Sharks are tracked separately as flee threats.
-    let mut snapshot: Vec<(Entity, Vec3, Vec3)> = Vec::new();
+    let mut snapshot: Vec<(Entity, Vec3, Vec3, f32)> = Vec::new();
     let mut sharks: Vec<Vec3> = Vec::new();
-    for (entity, velocity, transform, maybe_shark) in q.iter() {
+    for (entity, velocity, transform, maybe_shark, colour) in q.iter() {
         if maybe_shark.is_some() {
             sharks.push(transform.translation);
             continue;
         }
-        snapshot.push((entity, transform.translation, velocity.0));
+        let hue = colour.map_or(0.0, |c| c.0);
+        snapshot.push((entity, transform.translation, velocity.0, hue));
     }
     let pellets: Vec<(Entity, Vec3)> = pellets
         .iter()
@@ -362,18 +376,19 @@ pub fn flock(
     let current = wind_vector(&settings);
     let max_force = settings.max_speed * 2.5;
 
-    for (entity, mut velocity, transform, maybe_shark) in &mut q {
+    for (entity, mut velocity, transform, maybe_shark, colour) in &mut q {
         if maybe_shark.is_some() {
             // Sharks are steered by shark_ai, not by the flock.
             continue;
         }
+        let my_hue = colour.map_or(0.0, |c| c.0);
         let pos = transform.translation;
         let mut center = Vec3::ZERO;
         let mut avg_velocity = Vec3::ZERO;
         let mut separation = Vec3::ZERO;
         let mut neighbors = 0;
 
-        for &(other, other_pos, other_velocity) in &snapshot {
+        for &(other, other_pos, other_velocity, other_hue) in &snapshot {
             if other == entity {
                 continue;
             }
@@ -382,12 +397,16 @@ pub fn flock(
             if dist == 0.0 || dist > settings.perception {
                 continue;
             }
-            neighbors += 1;
-            center += other_pos;
-            avg_velocity += other_velocity;
             if dist < SEPARATION_RADIUS {
                 separation += delta / (dist * dist);
             }
+            // Seb Lague's colour rule: only nearby shades join the school.
+            if hue_gap(my_hue, other_hue) > settings.colour_match {
+                continue;
+            }
+            neighbors += 1;
+            center += other_pos;
+            avg_velocity += other_velocity;
         }
 
         let mut steer = Vec3::ZERO;

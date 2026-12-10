@@ -28,6 +28,7 @@ pub fn dev_menu(
         ui.add(egui::Slider::new(&mut settings.cohesion, 0.0..=3.0).text("cohesion"));
         ui.add(egui::Slider::new(&mut settings.alignment, 0.0..=3.0).text("alignment"));
         ui.add(egui::Slider::new(&mut settings.separation, 0.0..=4.0).text("separation"));
+        ui.add(egui::Slider::new(&mut settings.colour_match, 0.0..=180.0).text("colour match"));
         ui.add(egui::Slider::new(&mut settings.time_scale, 0.1..=3.0).text("time scale"));
 
         ui.separator();
