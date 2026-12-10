@@ -105,6 +105,10 @@ pub fn dev_menu(
                     section(ui, "Camera", false, |ui| {
                         ui.add(egui::Slider::new(&mut rig.distance, ZOOM_RANGE).text("orbit dist"));
                         ui.add(egui::Slider::new(&mut rig.stiffness, 2.0..=30.0).text("cam follow"));
+                        ui.add(
+                            egui::Slider::new(&mut rig.orbit_speed, 0.0..=0.2)
+                                .text("orbit speed"),
+                        );
                     });
                     section(ui, "Water", false, |ui| {
                         ui.add(

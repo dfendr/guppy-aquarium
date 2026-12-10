@@ -144,6 +144,8 @@ fn hue_gap(a: f32, b: f32) -> f32 {
 pub struct CameraRig {
     pub distance: f32,
     pub stiffness: f32,
+    /// Idle screensaver orbit rate in radians per second.
+    pub orbit_speed: f32,
 }
 
 impl Default for CameraRig {
@@ -151,6 +153,7 @@ impl Default for CameraRig {
         Self {
             distance: 200.0,
             stiffness: 8.0,
+            orbit_speed: 0.03,
         }
     }
 }
@@ -167,8 +170,6 @@ const PICK_RADIUS: f32 = 6.0;
 const IDLE_DELAY: f32 = 8.0;
 /// Seconds the drift takes to ease up to full rate.
 const IDLE_RAMP: f32 = 6.0;
-/// Full-rate drift speed (radians per second).
-const IDLE_YAW_RATE: f32 = 0.03;
 
 /// Third-person target; None orbits the tank center.
 #[derive(Resource, Default)]
@@ -397,7 +398,7 @@ pub fn orbit_camera(
         *idle += dt;
     }
     let ramp = ((*idle - IDLE_DELAY) / IDLE_RAMP).clamp(0.0, 1.0);
-    *yaw += ramp * ramp * IDLE_YAW_RATE * dt;
+    *yaw += ramp * ramp * rig.orbit_speed * dt;
 
     // yaw=0 sits on +Z, matching the spawn pose.
     let offset = Vec3::new(
