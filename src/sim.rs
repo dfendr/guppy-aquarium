@@ -27,6 +27,8 @@ const EAT_RADIUS: f32 = 6.0;
 
 const SHARK_COUNT: usize = 2;
 const SHARK_SCALE: f32 = 2.5;
+/// Seb's fish hold ~1% of the flock frame; ours were 0.2%.
+const FISH_SCALE: f32 = 4.0;
 const SHARK_SPEED: f32 = 1.15;
 const SHARK_STEER: f32 = 2.0;
 
@@ -148,17 +150,18 @@ pub fn setup(
     food::init(&mut commands, &mut meshes, &mut materials);
 
     let mesh = meshes.add(Cone::default());
-    // Vivid school palette; dark water makes them pop.
-    let fish_materials: Vec<Handle<StandardMaterial>> = [
-        Color::srgb(1.0, 0.45, 0.1),
-        Color::srgb(0.95, 0.8, 0.15),
-        Color::srgb(0.9, 0.2, 0.15),
-        Color::srgb(0.25, 0.65, 0.95),
-        Color::srgb(0.92, 0.92, 0.95),
-    ]
-    .into_iter()
-    .map(|color| materials.add(StandardMaterial { base_color: color, ..default() }))
-    .collect();
+    // Seb Lague look: every fish a random vivid hue on dark water.
+    const PALETTE_SIZE: usize = 12;
+    let fish_materials: Vec<Handle<StandardMaterial>> = (0..PALETTE_SIZE)
+        .map(|i| {
+            // Bevy hue is degrees, 0..360.
+            let hue = i as f32 * 360.0 / PALETTE_SIZE as f32;
+            materials.add(StandardMaterial {
+                base_color: Color::hsv(hue, 0.95, 0.85),
+                ..default()
+            })
+        })
+        .collect();
     let shark_material = materials.add(StandardMaterial {
         // Near-black navy: a silhouette against the water.
         base_color: Color::srgb(0.05, 0.08, 0.13),
@@ -246,7 +249,8 @@ pub fn sync_flock_size(
             commands.spawn((
                 Mesh3d(assets.mesh.clone()),
                 MeshMaterial3d(material),
-                Transform::from_translation(random_position()),
+                Transform::from_translation(random_position())
+                    .with_scale(Vec3::splat(FISH_SCALE)),
                 Velocity(random_velocity(settings.max_speed)),
             ));
         }

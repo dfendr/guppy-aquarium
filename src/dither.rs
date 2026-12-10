@@ -64,7 +64,7 @@ pub struct DitherSettings {
 impl Default for DitherSettings {
     fn default() -> Self {
         Self {
-            enabled: 1.0,
+            enabled: 0.0,
             levels: 3.0,
             dither_amount: 1.0,
             screen_size: Vec2::ZERO,
