@@ -234,6 +234,12 @@ pub fn setup(
     let terrain = terrain::init(&mut commands, &mut meshes, &mut materials);
     scenery::init(&mut commands, &mut meshes, &mut materials, &terrain);
 
+    // Own the egui context on this camera: bevy_egui's auto-creation
+    // races stray camera entities and can strand the screen rect.
+    commands.insert_resource(bevy_egui::EguiGlobalSettings {
+        auto_create_primary_context: false,
+        ..default()
+    });
     commands.spawn((
         Camera3d::default(),
         Camera {
@@ -255,6 +261,9 @@ pub fn setup(
             ..default()
         },
         DitherSettings::default(),
+        // Pin the egui context here: auto-creation is off above.
+        bevy_egui::EguiContext::default(),
+        bevy_egui::PrimaryEguiContext,
         // Matches the yaw=0 orbit pose: no first-frame lerp jump.
         Transform::from_xyz(0.0, 0.0, 200.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
