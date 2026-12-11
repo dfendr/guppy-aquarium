@@ -161,8 +161,8 @@ pub fn init(
     let mesh = meshes.add(terrain.build_mesh());
     terrain.mesh = mesh.clone();
     let material = materials.add(StandardMaterial {
-        // Sandy rock, same hue family as the old bed plane.
-        base_color: Color::srgb(0.3, 0.28, 0.24),
+        // White base: the bed tint lives in the mesh vertex colors.
+        base_color: Color::srgb(1.0, 1.0, 1.0),
         double_sided: true,
         ..default()
     });
@@ -374,11 +374,43 @@ impl Terrain {
             normals.extend([n.to_array(); 3]);
         }
 
+        // Vertex tint: warm sand on the highs, cold shade in the hollows.
+        let colors = vertex_colors(&positions, self.bed_seed);
+
         Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default())
             .with_inserted_indices(Indices::U32(indices))
             .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
             .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+            .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, colors)
     }
+}
+
+/// Per-vertex RGBA tint by height plus noise mottling: the bed reads
+/// as sunlit sand on the ridges and cold shadow in the gullies.
+fn vertex_colors(positions: &[[f32; 3]], seed: u32) -> Vec<[f32; 4]> {
+    /// Bed floor and ridge-top heights for the colour ramp.
+    const FLOOR_Y: f32 = -50.0;
+    const CREST_Y: f32 = -15.0;
+    /// Cold hollow shade and warm crest sand, linear RGB.
+    const DEEP: [f32; 3] = [0.09, 0.13, 0.16];
+    const CREST: [f32; 3] = [0.46, 0.40, 0.29];
+
+    positions
+        .iter()
+        .map(|p| {
+            let t = ((p[1] - FLOOR_Y) / (CREST_Y - FLOOR_Y)).clamp(0.0, 1.0);
+            // Mottling keeps big faces from reading as one flat tone.
+            let n = fbm(seed ^ 0x5eed, Vec3::from(*p) * 0.06, 2) * 0.5 + 0.5;
+            let mottle = 0.8 + 0.4 * n;
+            let mix = |a: f32, b: f32| (a + (b - a) * t) * mottle;
+            [
+                mix(DEEP[0], CREST[0]),
+                mix(DEEP[1], CREST[1]),
+                mix(DEEP[2], CREST[2]),
+                1.0,
+            ]
+        })
+        .collect()
 }
 
 /// Replace the mesh asset behind the terrain entity's handle.

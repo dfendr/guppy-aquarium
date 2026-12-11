@@ -1,8 +1,13 @@
+mod atmosphere;
 mod bubbles;
 mod dither;
+mod fauna;
+mod flora;
 mod food;
+mod jellyfish;
 mod mc_tables;
 mod menu;
+mod plankton;
 mod meshes;
 mod motes;
 mod scenery;
@@ -19,7 +24,8 @@ fn main() {
             dither::DitherPlugin,
         ))
         .add_systems(Startup, sim::setup)
-        .add_systems(Startup, (bubbles::init, motes::init))
+        .add_systems(Startup, (bubbles::init, motes::init, plankton::init, fauna::init))
+        .add_systems(Startup, atmosphere::init)
         // Follow pick must land before the camera move.
         .add_systems(Update, (sim::pick_follow, sim::orbit_camera).chain())
         .add_systems(
@@ -28,11 +34,19 @@ fn main() {
                 food::drop_food,
                 sim::flock,
                 sim::shark_ai,
+                jellyfish::sync_jellies,
+                jellyfish::pulse_jellies,
+                plankton::sync_krill,
+                plankton::move_krill,
                 food::move_food,
                 bubbles::move_bubbles,
                 motes::move_motes,
                 sim::move_birds,
+                fauna::move_mantas,
+                fauna::move_whales,
                 scenery::sway_kelp,
+                atmosphere::sway_rays,
+                atmosphere::spin_ceiling,
                 sim::sync_flock_size,
                 sim::sync_sharks,
                 dither::sync_screen_size,

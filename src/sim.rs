@@ -15,12 +15,23 @@ use core::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
 /// Tank interior half-extents; fish turn before the glass.
 pub const TANK_HALF: Vec3 = Vec3::new(130.0, 55.0, 85.0);
+
+/// Wrap a point back inside the glass on all three axes.
+pub fn wrap_to_tank(point: Vec3) -> Vec3 {
+    Vec3::new(
+        (point.x + TANK_HALF.x).rem_euclid(TANK_HALF.x * 2.0) - TANK_HALF.x,
+        (point.y + TANK_HALF.y).rem_euclid(TANK_HALF.y * 2.0) - TANK_HALF.y,
+        (point.z + TANK_HALF.z).rem_euclid(TANK_HALF.z * 2.0) - TANK_HALF.z,
+    )
+}
 const WALL_MARGIN: f32 = 25.0;
 const WALL_FORCE: f32 = 8.0;
 
 const SEPARATION_RADIUS: f32 = 7.0;
 const FLEE_RADIUS: f32 = 45.0;
 const FLEE_FORCE: f32 = 2.5;
+/// Whales scatter fish from much further away.
+const WHALE_FLEE_RADIUS: f32 = 110.0;
 
 /// Food lure tuning.
 const FEED_SENSE: f32 = 150.0;
@@ -73,6 +84,9 @@ pub struct SimSettings {
     pub time_scale: f32,
     pub wind_strength: f32,
     pub wind_yaw: f32,
+    /// Live swarm sizes for the jellyfish and krill clouds.
+    pub jelly_count: usize,
+    pub krill_count: usize,
 }
 
 impl Default for SimSettings {
@@ -89,6 +103,8 @@ impl Default for SimSettings {
             time_scale: 1.0,
             wind_strength: 4.0,
             wind_yaw: 35.0,
+            jelly_count: crate::jellyfish::JELLY_DEFAULT,
+            krill_count: crate::plankton::KRILL_DEFAULT,
         }
     }
 }
@@ -221,8 +237,8 @@ pub fn setup(
     commands.spawn((
         Camera3d::default(),
         Camera {
-            // Deep indigo water; the dither pass restyles it.
-            clear_color: Color::srgb(0.02, 0.08, 0.14).into(),
+            // Luminous deep water; the dither pass restyles it.
+            clear_color: Color::srgb(0.01, 0.1, 0.17).into(),
             ..default()
         },
         Projection::Perspective(PerspectiveProjection {
@@ -231,7 +247,7 @@ pub fn setup(
         }),
         // Underwater depth cue.
         DistanceFog {
-            color: Color::srgb(0.02, 0.08, 0.14),
+            color: Color::srgb(0.01, 0.1, 0.17),
             falloff: FogFalloff::Linear {
                 start: 130.0,
                 end: 620.0,
@@ -249,7 +265,7 @@ pub fn setup(
     commands.spawn((
         DirectionalLight {
             // Cool sunlight filtered down through the water column.
-            illuminance: 2_200.0,
+            illuminance: 2_600.0,
             color: Color::srgb(0.8, 0.92, 1.0),
             ..default()
         },
@@ -257,8 +273,8 @@ pub fn setup(
     ));
 
     commands.spawn(AmbientLight {
-        color: Color::srgb(0.35, 0.5, 0.65),
-        brightness: 0.45,
+        color: Color::srgb(0.35, 0.52, 0.68),
+        brightness: 0.7,
         ..default()
     });
 }
@@ -466,6 +482,7 @@ pub fn flock(
     mut q: Query<(Entity, &mut Velocity, &Transform, Option<&Shark>, Option<&Colour>)>,
     pellets: Query<(Entity, &Transform), With<food::Food>>,
     pillars: Query<(&Transform, &Obstacle), With<Obstacle>>,
+    whales: Query<&Transform, With<crate::fauna::Whale>>,
     settings: Res<SimSettings>,
     terrain: Res<crate::terrain::Terrain>,
     time: Res<Time>,
@@ -487,6 +504,12 @@ pub fn flock(
         .map(|(e, t)| (e, t.translation))
         .collect();
     let obstacles = obstacle_positions(pillars);
+    // Threats the fish bolt from: sharks close, whales wide.
+    let mut threats: Vec<(Vec3, f32, f32)> =
+        sharks.iter().map(|p| (*p, FLEE_RADIUS, FLEE_FORCE)).collect();
+    for t in &whales {
+        threats.push((t.translation, WHALE_FLEE_RADIUS, FLEE_FORCE * 1.5));
+    }
 
     let dt = sim_dt(&time, &settings);
     let current = wind_vector(&settings);
@@ -553,13 +576,13 @@ pub fn flock(
         // Bed and cave walls: push along the rock normal.
         steer += terrain.push(pos);
 
-        // Sharks scatter nearby fish.
-        for &shark_pos in &sharks {
-            let away = pos - shark_pos;
+        // Predators scatter nearby fish.
+        for &(threat_pos, radius, force) in &threats {
+            let away = pos - threat_pos;
             let dist = away.length();
-            if dist > 0.0 && dist < FLEE_RADIUS {
-                let urgency = 1.0 - dist / FLEE_RADIUS;
-                steer += away.normalize() * settings.max_speed * FLEE_FORCE * urgency;
+            if dist > 0.0 && dist < radius {
+                let urgency = 1.0 - dist / radius;
+                steer += away.normalize() * settings.max_speed * force * urgency;
             }
         }
 

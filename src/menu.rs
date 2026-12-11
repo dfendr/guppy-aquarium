@@ -127,6 +127,16 @@ pub fn dev_menu(
                                 .text("current dir"),
                         );
                     });
+                    section(ui, "Life", false, |ui| {
+                        ui.add(
+                            egui::Slider::new(&mut settings.jelly_count, 0..=80)
+                                .text("jellyfish"),
+                        );
+                        ui.add(
+                            egui::Slider::new(&mut settings.krill_count, 0..=2000)
+                                .text("krill"),
+                        );
+                    });
                     section(ui, "Terrain", false, |ui| {
                         if ui.checkbox(&mut terrain.carve_caves, "caves").changed() {
                             terrain.regenerate(&mut meshes);

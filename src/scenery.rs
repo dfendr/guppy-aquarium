@@ -22,6 +22,10 @@ const WRECK_GAP: f32 = 50.0;
 const BOULDER_GAP: f32 = 26.0;
 /// Min gap between coral clumps.
 const CORAL_GAP: f32 = 30.0;
+/// Anemone colonies on the bed.
+const ANEMONE_CLUMPS: usize = 6;
+/// Min gap between anemone colonies.
+const ANEMONE_GAP: f32 = 24.0;
 /// Min gap between single kelp blades.
 const BLADE_GAP: f32 = 12.0;
 
@@ -54,6 +58,7 @@ pub fn plant_bed(
     spawn_rings(commands, meshes, materials, &mut rng);
     spawn_wrecks(commands, meshes, materials, terrain, &mut rng, &mut taken);
     spawn_coral(commands, meshes, materials, terrain, &mut rng, &mut taken);
+    spawn_anemones(commands, meshes, materials, terrain, &mut rng, &mut taken);
     spawn_kelp(commands, meshes, materials, terrain, &mut rng, &mut taken);
     spawn_boulders(commands, meshes, materials, terrain, &mut rng, &mut taken);
 }
@@ -335,7 +340,7 @@ fn spawn_wrecks(
     }
 }
 
-/// Coral fans: small cone clusters on the bed; dressing, no avoidance.
+/// Coral colonies grown from L-system rewriting rules; dressing.
 fn spawn_coral(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
@@ -344,7 +349,6 @@ fn spawn_coral(
     rng: &mut impl Rng,
     taken: &mut Vec<Vec2>,
 ) {
-    let mesh = meshes.add(Cone::default());
     let materials_colors = [
         // Muted rose, amber, and mauve fans.
         Color::srgb(0.62, 0.32, 0.34),
@@ -353,7 +357,13 @@ fn spawn_coral(
     ];
     let coral_materials: Vec<Handle<StandardMaterial>> = materials_colors
         .into_iter()
-        .map(|color| materials.add(StandardMaterial { base_color: color, ..default() }))
+        .map(|color| {
+            materials.add(StandardMaterial {
+                base_color: color,
+                double_sided: true,
+                ..default()
+            })
+        })
         .collect();
 
     for _ in 0..CORAL_CLUMPS {
@@ -367,21 +377,80 @@ fn spawn_coral(
         let (cx, cz) = (spot.x, spot.y);
         let base_y = terrain.surface(cx, cz);
         let material = coral_materials[rng.random_range(0..coral_materials.len())].clone();
-        for _ in 0..rng.random_range(3..6) {
-            let x = cx + rng.random_range(-4.0..4.0);
-            let z = cz + rng.random_range(-4.0..4.0);
-            let height = rng.random_range(3.0..8.0);
-            commands.spawn((
-                Mesh3d(mesh.clone()),
-                MeshMaterial3d(material.clone()),
-                Transform {
-                    translation: Vec3::new(x, base_y + height * 0.4, z),
-                    scale: Vec3::new(height * 0.25, height, height * 0.25),
-                    ..default()
-                },
-                Planted,
-            ));
-        }
+        let mesh = crate::flora::coral_mesh(meshes, rng);
+        let scale = rng.random_range(3.5..7.0);
+        commands.spawn((
+            Mesh3d(mesh),
+            MeshMaterial3d(material),
+            Transform {
+                translation: Vec3::new(cx, base_y - 0.5, cz),
+                rotation: Quat::from_rotation_y(rng.random_range(0.0..core::f32::consts::TAU)),
+                scale: Vec3::splat(scale),
+                ..default()
+            },
+            Planted,
+        ));
+    }
+}
+
+/// Anemone colonies: glowing tentacle rings on the bed; dressing.
+fn spawn_anemones(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    terrain: &Terrain,
+    rng: &mut impl Rng,
+    taken: &mut Vec<Vec2>,
+) {
+    let mesh = crate::flora::anemone_mesh(meshes);
+    // Bioluminescent teal and rose colonies.
+    let palette = [
+        (Color::srgb(0.15, 0.45, 0.42), Color::srgb(0.05, 0.16, 0.15)),
+        (Color::srgb(0.5, 0.25, 0.35), Color::srgb(0.18, 0.09, 0.12)),
+    ];
+    let materials: Vec<Handle<StandardMaterial>> = palette
+        .into_iter()
+        .map(|(color, emissive)| {
+            materials.add(StandardMaterial {
+                base_color: color,
+                emissive: emissive.into(),
+                double_sided: true,
+                ..default()
+            })
+        })
+        .collect();
+
+    for _ in 0..ANEMONE_CLUMPS {
+        let spot = scatter_spot(
+            rng,
+            -TANK_HALF.x * 0.9..TANK_HALF.x * 0.9,
+            -TANK_HALF.z * 0.9..TANK_HALF.z * 0.9,
+            ANEMONE_GAP,
+            taken,
+        );
+        let (x, z) = (spot.x, spot.y);
+        let base_y = terrain.surface(x, z);
+        let material = materials[rng.random_range(0..materials.len())].clone();
+        let scale = rng.random_range(2.0..4.5);
+        let lean_axis = Vec3::new(rng.random_range(-1.0..1.0), 0.0, rng.random_range(-1.0..1.0));
+        let lean_axis = lean_axis.normalize_or(Vec3::X);
+        commands.spawn((
+            Mesh3d(mesh.clone()),
+            MeshMaterial3d(material),
+            Transform {
+                translation: Vec3::new(x, base_y - 0.3, z),
+                scale: Vec3::splat(scale),
+                ..default()
+            },
+            Planted,
+            Sway {
+                axis: lean_axis,
+                lean: Quat::IDENTITY,
+                phase: rng.random_range(0.0..core::f32::consts::TAU),
+                amp: 0.05,
+                speed: rng.random_range(0.4..0.9),
+            },
+        ));
     }
 }
 

@@ -10,7 +10,11 @@ use bevy::{
 
 /// Expand a triangle list into duplicated vertices with flat face normals.
 /// Low-poly facets read as stylised scales and fins.
-fn triangle_soup(meshes: &mut Assets<Mesh>, triangles: &[[[f32; 3]; 3]]) -> Handle<Mesh> {
+/// Shared by fauna and flora mesh builders.
+pub(crate) fn triangle_soup(
+    meshes: &mut Assets<Mesh>,
+    triangles: &[[[f32; 3]; 3]],
+) -> Handle<Mesh> {
     let mut positions = Vec::with_capacity(triangles.len() * 3);
     let mut normals = Vec::with_capacity(triangles.len() * 3);
     for [a, b, c] in triangles {
