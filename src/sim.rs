@@ -139,14 +139,16 @@ pub struct BirdAssets {
     pub shark_mesh: Handle<Mesh>,
     pub fish_materials: Vec<Handle<StandardMaterial>>,
     pub shark_material: Handle<StandardMaterial>,
+    /// Palette hues; rolls per launch.
+    pub hues: Vec<f32>,
 }
 
 /// Palette hue in degrees; fish school with nearby shades only.
 #[derive(Component)]
 pub struct Colour(pub f32);
 
-/// Sunset gold and teal families; fish school with nearby hues only.
-const PALETTE_HUES: [f32; 6] = [38.0, 22.0, 352.0, 176.0, 192.0, 214.0];
+/// Hues roll per launch: fixed offsets around a random base.
+const HUE_OFFSETS: [f32; 6] = [16.0, 0.0, 330.0, 154.0, 170.0, 192.0];
 
 /// Wraparound hue gap in degrees.
 fn hue_gap(a: f32, b: f32) -> f32 {
@@ -203,8 +205,10 @@ pub fn setup(
     let mesh = meshes::fish_mesh(&mut meshes);
     let shark_mesh = meshes::shark_mesh(&mut meshes);
     // Muted tropical shades with a faint self-glow, so fish stay
-    // legible in the deep fog.
-    let fish_materials: Vec<Handle<StandardMaterial>> = PALETTE_HUES
+    // legible in the deep fog. The palette rolls per launch.
+    let base_hue = rand::rng().random_range(0.0..360.0);
+    let hues: Vec<f32> = HUE_OFFSETS.iter().map(|o| (base_hue + *o) % 360.0).collect();
+    let fish_materials: Vec<Handle<StandardMaterial>> = hues
         .iter()
         .map(|&hue| {
             materials.add(StandardMaterial {
@@ -227,6 +231,7 @@ pub fn setup(
         shark_mesh: shark_mesh.clone(),
         fish_materials,
         shark_material,
+        hues,
     });
     // Terrain first: scenery plants kelp and coral on its surface.
     let terrain = terrain::init(&mut commands, &mut meshes, &mut materials);
@@ -300,13 +305,15 @@ pub fn sync_flock_size(
         for _ in current..target {
             let mut rng = rand::rng();
             let idx = rng.random_range(0..assets.fish_materials.len());
+            // Per-fish size jitter breaks the clone look.
+            let scale = FISH_SCALE * rng.random_range(0.85..1.2);
             commands.spawn((
                 Mesh3d(assets.mesh.clone()),
                 MeshMaterial3d(assets.fish_materials[idx].clone()),
                 Transform::from_translation(random_position())
-                    .with_scale(Vec3::splat(FISH_SCALE)),
+                    .with_scale(Vec3::splat(scale)),
                 Velocity(random_velocity(settings.max_speed)),
-                Colour(PALETTE_HUES[idx]),
+                Colour(assets.hues[idx]),
             ));
         }
     } else if current > target {

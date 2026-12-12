@@ -34,7 +34,8 @@ pub fn coral_mesh(meshes: &mut Assets<Mesh>, rng: &mut impl Rng) -> Handle<Mesh>
     let mut tris: Vec<[[f32; 3]; 3]> = Vec::new();
     let mut pos = Vec3::ZERO;
     let mut rot = Quat::IDENTITY;
-    let mut radius = 0.3;
+    // Per-colony trunk thickness: thin fans to thick brains.
+    let mut radius = rng.random_range(0.18..0.5);
     let mut stack: Vec<(Vec3, Quat, f32)> = Vec::new();
 
     for ch in word.chars() {
