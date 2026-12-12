@@ -96,7 +96,7 @@ fn value_noise(seed: u32, p: Vec3) -> f32 {
 }
 
 /// Fractal sum of value noise, roughly [-1, 1].
-fn fbm(seed: u32, p: Vec3, octaves: u32) -> f32 {
+pub(crate) fn fbm(seed: u32, p: Vec3, octaves: u32) -> f32 {
     let mut sum = 0.0;
     let mut amp = 1.0;
     let mut norm = 0.0;
@@ -137,7 +137,7 @@ fn mound_layout(seed: u32) -> Vec<Mound> {
 }
 
 /// Build the bed, carve caves, mesh it, spawn it, insert it.
-pub fn init(
+pub fn build(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
@@ -166,7 +166,9 @@ pub fn init(
         double_sided: true,
         ..default()
     });
-    commands.spawn((Mesh3d(mesh), MeshMaterial3d(material)));
+    // Explicit identity Transform: the wipe keys off With<Transform> to
+    // spare resource entities, so every world prop must carry one.
+    commands.spawn((Mesh3d(mesh), MeshMaterial3d(material), Transform::default()));
     commands.insert_resource(terrain.clone());
     terrain
 }

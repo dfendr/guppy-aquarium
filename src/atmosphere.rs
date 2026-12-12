@@ -49,14 +49,14 @@ pub(crate) struct CeilingSpin {
     speed: f32,
 }
 
-pub fn init(
-    mut commands: Commands,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-    mut ray_materials: ResMut<Assets<GodrayMaterial>>,
+pub fn build(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    ray_materials: &mut Assets<GodrayMaterial>,
+    materials: &mut Assets<StandardMaterial>,
 ) {
-    spawn_rays(&mut commands, &mut meshes, &mut ray_materials);
-    spawn_ceiling(&mut commands, &mut meshes, &mut materials);
+    spawn_rays(commands, meshes, ray_materials);
+    spawn_ceiling(commands, meshes, materials);
 }
 
 /// Soft-edged light shafts: rim and length fades replace the cone silhouette.

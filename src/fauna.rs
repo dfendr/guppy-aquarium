@@ -34,12 +34,12 @@ pub struct Manta {
     velocity: Vec3,
 }
 
-pub fn init(
-    mut commands: Commands,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+pub fn build(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
 ) {
-    let manta_mesh = triangle_soup(&mut meshes, &manta_triangles());
+    let manta_mesh = triangle_soup(meshes, &manta_triangles());
     let manta_mat = materials.add(StandardMaterial {
         // Grey-slate with a faint glow: a silhouette, not a hole.
         base_color: Color::srgb(0.16, 0.21, 0.3),

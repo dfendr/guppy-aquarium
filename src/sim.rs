@@ -7,14 +7,20 @@ use bevy_egui::EguiContexts;
 use rand::Rng;
 
 use crate::dither::DitherSettings;
+use crate::explore;
 use crate::food;
 use crate::meshes;
-use crate::scenery;
-use crate::terrain;
 use core::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
 /// Tank interior half-extents; fish turn before the glass.
 pub const TANK_HALF: Vec3 = Vec3::new(130.0, 55.0, 85.0);
+
+/// Aquarium water tint, fog range and ambient level. Shared with the
+/// mode switch so a rebuilt tank matches the launch-time look.
+pub const TANK_FOG: Color = Color::srgb(0.01, 0.1, 0.17);
+pub const TANK_FOG_START: f32 = 130.0;
+pub const TANK_FOG_END: f32 = 620.0;
+pub const TANK_AMBIENT: f32 = 0.7;
 
 /// Wrap a point back inside the glass on all three axes.
 pub fn wrap_to_tank(point: Vec3) -> Vec3 {
@@ -200,6 +206,11 @@ pub fn setup(
     commands.insert_resource(SimSettings::default());
     commands.insert_resource(CameraRig::default());
     commands.insert_resource(FollowTarget::default());
+    // Exploration-mode state; the world builds itself on first frame.
+    commands.insert_resource(explore::WorldMode::startup());
+    commands.insert_resource(explore::UiState::default());
+    commands.insert_resource(explore::SwimLook::default());
+    commands.insert_resource(explore::ChunkManager::default());
     food::init(&mut commands, &mut meshes, &mut materials);
 
     let mesh = meshes::fish_mesh(&mut meshes);
@@ -233,9 +244,6 @@ pub fn setup(
         shark_material,
         hues,
     });
-    // Terrain first: scenery plants kelp and coral on its surface.
-    let terrain = terrain::init(&mut commands, &mut meshes, &mut materials);
-    scenery::init(&mut commands, &mut meshes, &mut materials, &terrain);
 
     // Own the egui context on this camera: bevy_egui's auto-creation
     // races stray camera entities and can strand the screen rect.
@@ -247,7 +255,7 @@ pub fn setup(
         Camera3d::default(),
         Camera {
             // Luminous deep water; the dither pass restyles it.
-            clear_color: Color::srgb(0.01, 0.1, 0.17).into(),
+            clear_color: TANK_FOG.into(),
             ..default()
         },
         Projection::Perspective(PerspectiveProjection {
@@ -256,10 +264,10 @@ pub fn setup(
         }),
         // Underwater depth cue.
         DistanceFog {
-            color: Color::srgb(0.01, 0.1, 0.17),
+            color: TANK_FOG,
             falloff: FogFalloff::Linear {
-                start: 130.0,
-                end: 620.0,
+                start: TANK_FOG_START,
+                end: TANK_FOG_END,
             },
             ..default()
         },
@@ -270,9 +278,6 @@ pub fn setup(
         // Matches the yaw=0 orbit pose: no first-frame lerp jump.
         Transform::from_xyz(0.0, 0.0, 200.0).looking_at(Vec3::ZERO, Vec3::Y),
     ));
-
-    // Glass shell: faint unlit cube marks the water volume.
-    scenery::water_volume(&mut commands, &mut meshes, &mut materials);
 
     commands.spawn((
         DirectionalLight {
@@ -286,7 +291,7 @@ pub fn setup(
 
     commands.spawn(AmbientLight {
         color: Color::srgb(0.35, 0.52, 0.68),
-        brightness: 0.7,
+        brightness: TANK_AMBIENT,
         ..default()
     });
 }

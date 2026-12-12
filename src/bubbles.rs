@@ -20,10 +20,10 @@ pub(crate) struct Bubble {
     speed: f32,
 }
 
-pub fn init(
-    mut commands: Commands,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+pub fn build(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
 ) {
     let mesh = meshes.add(Sphere::default());
     let material = materials.add(StandardMaterial {

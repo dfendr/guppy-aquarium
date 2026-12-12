@@ -4,8 +4,10 @@
 use bevy::prelude::*;
 use bevy_egui::egui;
 use bevy_egui::EguiContexts;
+use rand::Rng;
 
 use crate::dither::{DitherSettings, OBRA_RAMP_HIGH, OBRA_RAMP_LOW};
+use crate::explore::{UiState, WorldMode};
 use crate::scenery;
 use crate::sim::{CameraRig, SimSettings, ZOOM_RANGE};
 use crate::terrain;
@@ -24,12 +26,14 @@ pub fn dev_menu(
     mut contexts: EguiContexts,
     mut settings: ResMut<SimSettings>,
     mut rig: ResMut<CameraRig>,
-    mut terrain: ResMut<terrain::Terrain>,
+    terrain: Option<ResMut<terrain::Terrain>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut commands: Commands,
     planted: Query<Entity, With<scenery::Planted>>,
     mut cameras: Query<&mut DitherSettings>,
+    mut mode: ResMut<WorldMode>,
+    mut ui_state: ResMut<UiState>,
     keys: Res<ButtonInput<KeyCode>>,
     mut open: Local<bool>,
     mut styled: Local<bool>,
@@ -46,6 +50,7 @@ pub fn dev_menu(
     if keys.just_pressed(TOGGLE_KEY) {
         *open = !*open;
     }
+    ui_state.menu_open = *open;
     if !*open {
         hint(ctx);
         return;
@@ -71,6 +76,32 @@ pub fn dev_menu(
                 })
                 .show(ui, |ui| {
                     ui.set_width(280.0);
+                    section(ui, "World", true, |ui| {
+                        if ui.radio_value(&mut mode.explore, false, "Aquarium").changed() {
+                            mode.dirty = true;
+                        }
+                        if ui.radio_value(&mut mode.explore, true, "Explore").changed() {
+                            mode.dirty = true;
+                        }
+                        if ui.button("New world").clicked() {
+                            mode.seed = rand::rng().random();
+                            // The fixed tank ignores the seed; only the
+                            // streamed ocean needs a rebuild.
+                            if mode.explore {
+                                mode.dirty = true;
+                            }
+                        }
+                        if mode.explore {
+                            ui.label(
+                                egui::RichText::new("WASD swim · Space rise · Shift sink")
+                                    .small()
+                                    .color(egui::Color32::from_gray(140)),
+                            );
+                        }
+                    });
+                    // Tank-only panels; the open ocean has no sliders yet.
+                    let explore = mode.explore;
+                    if !explore {
                     section(ui, "School", true, |ui| {
                         ui.add(
                             egui::Slider::new(&mut settings.flock_size, 10..=1200)
@@ -137,6 +168,9 @@ pub fn dev_menu(
                                 .text("krill"),
                         );
                     });
+                    }
+                    // Terrain exists only while the aquarium is built.
+                    if let Some(mut terrain) = terrain {
                     section(ui, "Terrain", false, |ui| {
                         if ui.checkbox(&mut terrain.carve_caves, "caves").changed() {
                             terrain.regenerate(&mut meshes);
@@ -154,6 +188,7 @@ pub fn dev_menu(
                             scenery::plant_bed(&mut commands, &mut meshes, &mut materials, &terrain);
                         }
                     });
+                    }
                     section(ui, "Look", false, |ui| {
                         for mut dither in &mut cameras {
                             // enabled is f32 for the shader uniform; checkbox wants bool.

@@ -128,7 +128,7 @@ pub fn water_volume(
 }
 
 /// Rocky cylinder: sine-bulged walls so pillars read as stone, not pipe.
-fn rocky_cylinder(meshes: &mut Assets<Mesh>) -> Handle<Mesh> {
+pub(crate) fn rocky_cylinder(meshes: &mut Assets<Mesh>) -> Handle<Mesh> {
     let mut mesh = Mesh::from(Cylinder::default());
     if let Some(bevy::mesh::VertexAttributeValues::Float32x3(positions)) =
         mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION)
@@ -150,19 +150,19 @@ fn rocky_cylinder(meshes: &mut Assets<Mesh>) -> Handle<Mesh> {
 #[derive(Component)]
 pub struct Sway {
     /// Horizontal axis the stalk leans around.
-    axis: Vec3,
+    pub(crate) axis: Vec3,
     /// Static lean so columns never stand bolt upright.
-    lean: Quat,
-    phase: f32,
+    pub(crate) lean: Quat,
+    pub(crate) phase: f32,
     /// Lean amplitude in radians; water sway is small.
-    amp: f32,
+    pub(crate) amp: f32,
     /// Sway speed in radians per second.
-    speed: f32,
+    pub(crate) speed: f32,
 }
 
 /// Tapered kelp stalk with its base at y=0, so sway pivots at the
 /// holdfast instead of the stalk centre.
-fn kelp_stalk(meshes: &mut Assets<Mesh>) -> Handle<Mesh> {
+pub(crate) fn kelp_stalk(meshes: &mut Assets<Mesh>) -> Handle<Mesh> {
     let mut mesh = Mesh::from(Cylinder::default());
     if let Some(bevy::mesh::VertexAttributeValues::Float32x3(positions)) =
         mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION)
