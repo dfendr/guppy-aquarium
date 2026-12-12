@@ -1,12 +1,11 @@
-//! Big slow fauna: manta rays gliding on lissajous paths and one whale
-//! leviathan crossing the tank. The whale's scale against the fish is
-//! the awe beat; fish flee it like a shark.
+//! Big slow fauna: manta rays steered boids-style toward slow lissajous
+//! cruise targets, arcing around groves and each other.
 
 use bevy::prelude::*;
 use rand::Rng;
 
 use crate::meshes::triangle_soup;
-use crate::sim::TANK_HALF;
+use crate::sim::{Obstacle, TANK_HALF};
 
 /// Gliding mantas in the tank.
 const MANTA_COUNT: usize = 3;
@@ -14,22 +13,25 @@ const MANTA_COUNT: usize = 3;
 const MANTA_SCALE: f32 = 12.0;
 /// Manta path rate, radians per second.
 const MANTA_RATE: f32 = 0.07;
-/// The leviathan: one, huge.
-const WHALE_SCALE: f32 = 60.0;
-/// Whale path rate; a crossing takes minutes, not seconds.
-const WHALE_RATE: f32 = 0.018;
 /// Path keeps fauna off the glass and the bed.
 const PATH_MARGIN: Vec3 = Vec3::new(60.0, 25.0, 45.0);
+/// Body clearance from obstacles: manta wingspan.
+const MANTA_MARGIN: f32 = 14.0;
+/// Manta-to-manta exclusion: body length plus margin.
+const MANTA_AVOID: f32 = 36.0;
+/// Cruise speed cap in world units per second.
+const MANTA_SPEED: f32 = 6.0;
+/// Goal pull toward the cruise target.
+const MANTA_GOAL: f32 = 4.0;
+/// Avoidance steer strength near contact.
+const MANTA_AVOID_FORCE: f32 = 6.0;
 
 #[derive(Component)]
 pub struct Manta {
     phase: f32,
     flap: f32,
-}
-
-#[derive(Component)]
-pub struct Whale {
-    phase: f32,
+    /// Steering velocity; boids-style, capped at cruise speed.
+    velocity: Vec3,
 }
 
 pub fn init(
@@ -38,18 +40,10 @@ pub fn init(
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     let manta_mesh = triangle_soup(&mut meshes, &manta_triangles());
-    let whale_mesh = triangle_soup(&mut meshes, &whale_triangles());
     let manta_mat = materials.add(StandardMaterial {
         // Grey-slate with a faint glow: a silhouette, not a hole.
         base_color: Color::srgb(0.16, 0.21, 0.3),
         emissive: Color::srgb(0.03, 0.05, 0.08).into(),
-        double_sided: true,
-        ..default()
-    });
-    let whale_mat = materials.add(StandardMaterial {
-        // Unlit near-black: a pure silhouette the fog half-hides.
-        base_color: Color::srgb(0.02, 0.045, 0.08),
-        unlit: true,
         double_sided: true,
         ..default()
     });
@@ -63,17 +57,10 @@ pub fn init(
             Manta {
                 phase: rng.random_range(0.0..core::f32::consts::TAU),
                 flap: rng.random_range(0.8..1.4),
+                velocity: Vec3::ZERO,
             },
         ));
     }
-    commands.spawn((
-        Mesh3d(whale_mesh),
-        MeshMaterial3d(whale_mat),
-        Transform::from_scale(Vec3::splat(WHALE_SCALE)),
-        Whale {
-            phase: rng.random_range(0.0..core::f32::consts::TAU),
-        },
-    ));
 }
 
 /// Lissajous cruise path inside the tank bounds.
@@ -86,37 +73,92 @@ fn path(t: f32, phase: f32, rate: f32, span: Vec3) -> Vec3 {
     )
 }
 
-/// Mantas glide flat, banking into their turns with a slow flap roll.
+/// Mantas steer like boids toward a slow lissajous cruise target:
+/// goal pull on obstacle-cleaned targets, pairwise separation and
+/// capped speed, so groves arc past instead of pinning them.
 pub fn move_mantas(
-    mut q: Query<(&mut Transform, &Manta)>,
+    mut q: Query<(&mut Transform, &mut Manta)>,
+    obstacles: Query<(&Transform, &Obstacle), Without<Manta>>,
     time: Res<Time>,
 ) {
     let t = time.elapsed_secs();
-    for (mut transform, manta) in &mut q {
-        let pos = path(t, manta.phase, MANTA_RATE, Vec3::new(1.0, 0.5, 1.0));
-        let ahead = path(t + 1.0, manta.phase, MANTA_RATE, Vec3::new(1.0, 0.5, 1.0));
-        transform.translation = pos;
-        orient(&mut transform, ahead - pos);
+    let dt = time.delta_secs();
+    let columns = obstacle_columns(&obstacles);
+    // Last frame's spots drive pairwise separation.
+    let spots: Vec<Vec3> = q.iter().map(|(tr, _)| tr.translation).collect();
+
+    for (i, (mut transform, mut manta)) in q.iter_mut().enumerate() {
+        let pos = transform.translation;
+        // Clean the cruise target off groves: mantas arc around them.
+        let target =
+            avoid_obstacles(path(t, manta.phase, MANTA_RATE, Vec3::new(1.0, 0.5, 1.0)), &columns, MANTA_MARGIN);
+        let mut steer = (target - pos).normalize_or_zero() * MANTA_GOAL;
+
+        // Separation and obstacle steer fade with closeness.
+        for j in 0..spots.len() {
+            if j == i {
+                continue;
+            }
+            steer_away(&mut steer, pos, spots[j], MANTA_AVOID, MANTA_AVOID_FORCE);
+        }
+        for &(center, radius) in &columns {
+            let delta = Vec3::new(pos.x - center.x, 0.0, pos.z - center.y);
+            let dist = delta.length();
+            let reach = radius + MANTA_MARGIN;
+            if dist > 0.0 && dist < reach {
+                steer += delta / dist * MANTA_AVOID_FORCE * (1.0 - dist / reach);
+            }
+        }
+
+        manta.velocity += steer * dt;
+        manta.velocity = manta.velocity.clamp_length_max(MANTA_SPEED);
+        transform.translation += manta.velocity * dt;
+
+        let forward = if manta.velocity.length_squared() > 1e-6 {
+            manta.velocity
+        } else {
+            target - pos
+        };
+        orient(&mut transform, forward);
         // Bank roll sells the flap at orbit distance.
         let roll = (t * manta.flap + manta.phase).sin() * 0.35;
         transform.rotate_local_z(roll);
     }
 }
 
-/// The whale crosses slow and deep; orientation follows its path.
-pub fn move_whales(
-    mut q: Query<(&mut Transform, &Whale)>,
-    time: Res<Time>,
-) {
-    let t = time.elapsed_secs();
-    for (mut transform, whale) in &mut q {
-        let pos = path(t, whale.phase, WHALE_RATE, Vec3::new(1.0, 0.35, 1.0));
-        let ahead = path(t + 2.0, whale.phase, WHALE_RATE, Vec3::new(1.0, 0.35, 1.0));
-        transform.translation = pos;
-        orient(&mut transform, ahead - pos);
-        // A deep slow roll, barely perceptible.
-        transform.rotate_local_z((t * 0.1 + whale.phase).sin() * 0.1);
+/// Fade-weighted steer away from one spot inside `reach`.
+fn steer_away(steer: &mut Vec3, pos: Vec3, spot: Vec3, reach: f32, force: f32) {
+    let delta = pos - spot;
+    let dist = delta.length();
+    if dist > 0.0 && dist < reach {
+        *steer += delta / dist * force * (1.0 - dist / reach);
     }
+}
+
+/// Flatten obstacles into (center_xz, radius) columns.
+fn obstacle_columns(
+    obstacles: &Query<(&Transform, &Obstacle), impl bevy::ecs::query::QueryFilter>,
+) -> Vec<(Vec2, f32)> {
+    obstacles
+        .iter()
+        .map(|(t, o)| (t.translation.xz(), o.0))
+        .collect()
+}
+
+/// Push a cruise point out of obstacle columns.
+fn avoid_obstacles(pos: Vec3, columns: &[(Vec2, f32)], margin: f32) -> Vec3 {
+    let mut nudged = pos;
+    for &(center, radius) in columns {
+        let delta = Vec2::new(nudged.x, nudged.z) - center;
+        let dist = delta.length();
+        let reach = radius + margin;
+        if dist > 0.0 && dist < reach {
+            let push = delta / dist * (reach - dist);
+            nudged.x += push.x;
+            nudged.z += push.y;
+        }
+    }
+    nudged
 }
 
 /// Face the mesh +Z along `forward`; look_to aims -Z, so pass -forward.
@@ -138,31 +180,6 @@ fn manta_triangles() -> [[[f32; 3]; 3]; 7] {
         // Cephalic horns.
         [[0.0, 0.0, 1.0], [0.16, 0.0, 1.3], [0.06, 0.0, 0.9]],
         [[0.0, 0.0, 1.0], [-0.06, 0.0, 0.9], [-0.16, 0.0, 1.3]],
-    ];
-    tris
-}
-
-/// Whale: blunt head, heavy body, narrow peduncle, broad flukes.
-fn whale_triangles() -> [[[f32; 3]; 3]; 12] {
-    #[rustfmt::skip]
-    let tris: [[[f32; 3]; 3]; 12] = [
-        // Head cap into the mid-body diamond.
-        [[0.0, 0.0, 1.1], [0.0, 0.3, 0.3], [0.32, 0.0, 0.3]],
-        [[0.0, 0.0, 1.1], [0.32, 0.0, 0.3], [0.0, -0.26, 0.3]],
-        [[0.0, 0.0, 1.1], [0.0, -0.26, 0.3], [-0.32, 0.0, 0.3]],
-        [[0.0, 0.0, 1.1], [-0.32, 0.0, 0.3], [0.0, 0.3, 0.3]],
-        // Mid diamond to the tail peduncle.
-        [[0.0, 0.3, 0.3], [0.32, 0.0, 0.3], [0.0, 0.0, -0.8]],
-        [[0.32, 0.0, 0.3], [0.0, -0.26, 0.3], [0.0, 0.0, -0.8]],
-        [[0.0, -0.26, 0.3], [-0.32, 0.0, 0.3], [0.0, 0.0, -0.8]],
-        [[-0.32, 0.0, 0.3], [0.0, 0.3, 0.3], [0.0, 0.0, -0.8]],
-        // Flukes: broad swept tips.
-        [[0.0, 0.0, -0.8], [0.55, 0.02, -1.25], [0.0, 0.0, -1.15]],
-        [[0.0, 0.0, -0.8], [0.0, 0.0, -1.15], [-0.55, 0.02, -1.25]],
-        // Dorsal fin.
-        [[0.0, 0.28, -0.45], [0.0, 0.45, -0.75], [0.0, 0.2, -0.9]],
-        // Pectoral fin.
-        [[0.3, -0.05, 0.1], [0.62, -0.2, -0.25], [0.26, -0.08, -0.2]],
     ];
     tris
 }

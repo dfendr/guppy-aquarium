@@ -19,11 +19,11 @@ fn main() {
 
     let shader_dir = profile_dir.join("assets/shaders");
     fs::create_dir_all(&shader_dir).expect("create asset dir");
-    fs::copy(
-        manifest.join("assets/shaders/dither.wesl"),
-        shader_dir.join("dither.wesl"),
-    )
-    .expect("copy dither shader");
+    for name in ["dither.wesl", "godray.wesl"] {
+        fs::copy(manifest.join("assets/shaders").join(name), shader_dir.join(name))
+            .expect("copy shader");
+    }
 
     println!("cargo:rerun-if-changed=assets/shaders/dither.wesl");
+    println!("cargo:rerun-if-changed=assets/shaders/godray.wesl");
 }

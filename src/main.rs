@@ -22,6 +22,7 @@ fn main() {
             DefaultPlugins,
             bevy_egui::EguiPlugin::default(),
             dither::DitherPlugin,
+            MaterialPlugin::<atmosphere::GodrayMaterial>::default(),
         ))
         .add_systems(Startup, sim::setup)
         .add_systems(Startup, (bubbles::init, motes::init, plankton::init, fauna::init))
@@ -43,7 +44,6 @@ fn main() {
                 motes::move_motes,
                 sim::move_birds,
                 fauna::move_mantas,
-                fauna::move_whales,
                 scenery::sway_kelp,
                 atmosphere::sway_rays,
                 atmosphere::spin_ceiling,

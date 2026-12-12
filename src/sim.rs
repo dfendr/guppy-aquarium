@@ -30,8 +30,6 @@ const WALL_FORCE: f32 = 8.0;
 const SEPARATION_RADIUS: f32 = 7.0;
 const FLEE_RADIUS: f32 = 45.0;
 const FLEE_FORCE: f32 = 2.5;
-/// Whales scatter fish from much further away.
-const WHALE_FLEE_RADIUS: f32 = 110.0;
 
 /// Food lure tuning.
 const FEED_SENSE: f32 = 150.0;
@@ -491,7 +489,6 @@ pub fn flock(
     mut q: Query<(Entity, &mut Velocity, &Transform, Option<&Shark>, Option<&Colour>)>,
     pellets: Query<(Entity, &Transform), With<food::Food>>,
     pillars: Query<(&Transform, &Obstacle), With<Obstacle>>,
-    whales: Query<&Transform, With<crate::fauna::Whale>>,
     settings: Res<SimSettings>,
     terrain: Res<crate::terrain::Terrain>,
     time: Res<Time>,
@@ -513,12 +510,9 @@ pub fn flock(
         .map(|(e, t)| (e, t.translation))
         .collect();
     let obstacles = obstacle_positions(pillars);
-    // Threats the fish bolt from: sharks close, whales wide.
-    let mut threats: Vec<(Vec3, f32, f32)> =
+    // Threats the fish bolt from: sharks close.
+    let threats: Vec<(Vec3, f32, f32)> =
         sharks.iter().map(|p| (*p, FLEE_RADIUS, FLEE_FORCE)).collect();
-    for t in &whales {
-        threats.push((t.translation, WHALE_FLEE_RADIUS, FLEE_FORCE * 1.5));
-    }
 
     let dt = sim_dt(&time, &settings);
     let current = wind_vector(&settings);

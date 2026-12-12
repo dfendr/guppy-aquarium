@@ -19,6 +19,10 @@ const COUPLING: f32 = 0.4;
 const SYNC_RADIUS: f32 = 70.0;
 /// Tentacle strands under each bell.
 const TENTACLES: usize = 5;
+/// Extra padding around each obstacle for jellies.
+const JELLY_MARGIN: f32 = 8.0;
+/// Strength of the obstacle repulsion push.
+const OBSTACLE_PUSH: f32 = 1.5;
 /// Bell hues: violet, teal, rose, blue.
 const HUES: [f32; 4] = [288.0, 178.0, 348.0, 210.0];
 
@@ -129,6 +133,7 @@ pub fn sync_jellies(
 pub fn pulse_jellies(
     mut q: Query<(Entity, &mut Transform, &mut Jelly)>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    obstacles: Query<(&Transform, &crate::sim::Obstacle), Without<Jelly>>,
     settings: Res<SimSettings>,
     time: Res<Time>,
 ) {
@@ -169,6 +174,19 @@ pub fn pulse_jellies(
         // Contraction pushes water down and the bell up.
         transform.translation.y -= pump * jelly.omega * 1.2 * dt;
         transform.translation += (current + jelly.drift * 0.6) * dt;
+
+        // Obstacle repulsion: same columns fish steer around.
+        let flat = Vec2::new(transform.translation.x, transform.translation.z);
+        for (obstacle_transform, obstacle) in &obstacles {
+            let delta = flat - obstacle_transform.translation.xz();
+            let dist = delta.length();
+            let reach = obstacle.0 + JELLY_MARGIN;
+            if dist > 0.0 && dist < reach {
+                let push = delta / dist * (reach - dist) * OBSTACLE_PUSH;
+                transform.translation.x += push.x * dt;
+                transform.translation.z += push.y * dt;
+            }
+        }
 
         // Wrap at the glass like the motes.
         transform.translation = crate::sim::wrap_to_tank(transform.translation);

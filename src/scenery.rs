@@ -24,6 +24,9 @@ const BOULDER_GAP: f32 = 26.0;
 const CORAL_GAP: f32 = 30.0;
 /// Anemone colonies on the bed.
 const ANEMONE_CLUMPS: usize = 6;
+/// Stone ring hole and outer radii.
+const RING_INNER: f32 = 12.0;
+const RING_OUTER: f32 = 16.0;
 /// Min gap between anemone colonies.
 const ANEMONE_GAP: f32 = 24.0;
 /// Min gap between single kelp blades.
@@ -253,7 +256,7 @@ pub fn sway_kelp(time: Res<Time>, mut q: Query<(&Sway, &mut Transform)>) {
     }
 }
 
-/// Standing stone rings fish swim through; dressing, no avoidance.
+/// Standing stone rings; life steers around them like the groves.
 /// Placed on a jittered 2x2 grid so they spread like the groves.
 fn spawn_rings(
     commands: &mut Commands,
@@ -261,7 +264,7 @@ fn spawn_rings(
     materials: &mut Assets<StandardMaterial>,
     rng: &mut impl Rng,
 ) {
-    let mesh = meshes.add(TorusMeshBuilder::new(12.0, 16.0).build());
+    let mesh = meshes.add(TorusMeshBuilder::new(RING_INNER, RING_OUTER).build());
     let material = materials.add(StandardMaterial {
         // Weathered teal stone.
         base_color: Color::srgb(0.18, 0.22, 0.23),
@@ -284,6 +287,8 @@ fn spawn_rings(
                 rotation,
                 ..default()
             },
+            // Life steers around the whole ring, not its wall.
+            Obstacle(RING_OUTER),
             Planted,
         ));
     }
@@ -335,6 +340,8 @@ fn spawn_wrecks(
                 scale: Vec3::new(radius * 2.0, height, radius * 2.0),
                 ..default()
             },
+            // Life steers around the wreck column.
+            Obstacle(radius + 2.0),
             Planted,
         ));
     }

@@ -52,11 +52,11 @@ const FISH_DORSAL_BACK: [f32; 3] = [0.0, 0.18, -0.2];
 const FISH_DORSAL_TIP: [f32; 3] = [0.0, 0.42, -0.05];
 
 const FISH_TRIANGLES: [[[f32; 3]; 3]; 15] = [
-    // Nose cap into the mid-body diamond.
-    [FISH_NOSE, FISH_TOP, FISH_RIGHT],
-    [FISH_NOSE, FISH_RIGHT, FISH_BOTTOM],
-    [FISH_NOSE, FISH_BOTTOM, FISH_LEFT],
-    [FISH_NOSE, FISH_LEFT, FISH_TOP],
+    // Nose cap into the mid-body diamond; wound against the side quads.
+    [FISH_NOSE, FISH_RIGHT, FISH_TOP],
+    [FISH_NOSE, FISH_BOTTOM, FISH_RIGHT],
+    [FISH_NOSE, FISH_LEFT, FISH_BOTTOM],
+    [FISH_NOSE, FISH_TOP, FISH_LEFT],
     // Mid diamond to the tail base: four side quads.
     [FISH_TOP, FISH_RIGHT, FISH_TAIL_RIGHT],
     [FISH_TOP, FISH_TAIL_RIGHT, FISH_TAIL_TOP],
@@ -96,11 +96,11 @@ const SHARK_PEC_LEFT_TIP: [f32; 3] = [-0.42, -0.14, -0.05];
 const SHARK_PEC_LEFT_BACK: [f32; 3] = [-0.14, -0.02, -0.05];
 
 const SHARK_TRIANGLES: [[[f32; 3]; 3]; 20] = [
-    // Nose cap into the mid-body diamond.
-    [SHARK_NOSE, SHARK_TOP, SHARK_RIGHT],
-    [SHARK_NOSE, SHARK_RIGHT, SHARK_BOTTOM],
-    [SHARK_NOSE, SHARK_BOTTOM, SHARK_LEFT],
-    [SHARK_NOSE, SHARK_LEFT, SHARK_TOP],
+    // Nose cap into the mid-body diamond; wound against the side quads.
+    [SHARK_NOSE, SHARK_RIGHT, SHARK_TOP],
+    [SHARK_NOSE, SHARK_BOTTOM, SHARK_RIGHT],
+    [SHARK_NOSE, SHARK_LEFT, SHARK_BOTTOM],
+    [SHARK_NOSE, SHARK_TOP, SHARK_LEFT],
     // Mid diamond to the tail base: four side quads.
     [SHARK_TOP, SHARK_RIGHT, SHARK_TAIL_RIGHT],
     [SHARK_TOP, SHARK_TAIL_RIGHT, SHARK_TAIL_TOP],

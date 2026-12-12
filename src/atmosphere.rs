@@ -1,19 +1,32 @@
 //! Atmosphere: god-ray shafts and a rippling light ceiling. The rays
 //! are additive cones falling from the surface; the ceiling is a wave
-//! grid seen from below, two layers counter-rotating so the relief
-//! shimmers against itself.
+//! grid seen from below, one layer spinning slowly so the relief
+//! shimmers.
 
-use bevy::prelude::*;
+use bevy::{
+    prelude::*,
+    reflect::TypePath,
+    render::render_resource::AsBindGroup,
+    shader::ShaderRef,
+};
 use rand::Rng;
 
 use crate::sim::TANK_HALF;
 
 /// Light shafts falling from the surface.
-const RAY_COUNT: usize = 10;
+const RAY_COUNT: usize = 6;
 /// Ray base radius in world units.
 const RAY_RADIUS: f32 = 18.0;
-/// Ray length: reaches from the surface into the mid water.
-const RAY_LENGTH: f32 = 150.0;
+/// Ray length: surface to mid water, above the bed crests.
+const RAY_LENGTH: f32 = 65.0;
+/// Shader path for the soft-edged shaft material.
+const GODRAY_SHADER: &str = "shaders/godray.wesl";
+/// Shaft tint alpha at the cone core.
+const RAY_ALPHA: f32 = 0.03;
+/// Sharpness of the silhouette fade.
+const RAY_RIM_POW: f32 = 2.0;
+/// Depth over which the cone base dissolves.
+const RAY_FADE: f32 = 25.0;
 /// Ceiling wave grid resolution per side.
 const CEILING_RES: u32 = 40;
 /// Ceiling wave amplitudes and frequencies (x freq, z freq, amp).
@@ -40,31 +53,51 @@ pub fn init(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut ray_materials: ResMut<Assets<GodrayMaterial>>,
 ) {
-    spawn_rays(&mut commands, &mut meshes, &mut materials);
+    spawn_rays(&mut commands, &mut meshes, &mut ray_materials);
     spawn_ceiling(&mut commands, &mut meshes, &mut materials);
 }
 
-/// Additive cones: unlit and fog-free so they read as light, not rock.
+/// Soft-edged light shafts: rim and length fades replace the cone silhouette.
+#[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
+pub struct GodrayMaterial {
+    #[uniform(0)]
+    tint: LinearRgba,
+    #[uniform(1)]
+    rim_pow: f32,
+    #[uniform(2)]
+    bottom_y: f32,
+    #[uniform(3)]
+    soft_len: f32,
+}
+
+impl Material for GodrayMaterial {
+    fn fragment_shader() -> ShaderRef {
+        GODRAY_SHADER.into()
+    }
+
+    fn alpha_mode(&self) -> AlphaMode {
+        AlphaMode::Add
+    }
+}
+
+/// Additive cones: rim fade softens the silhouette so shafts read as light.
 fn spawn_rays(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
-    materials: &mut Assets<StandardMaterial>,
+    materials: &mut Assets<GodrayMaterial>,
 ) {
     let mesh = meshes.add(Cone::default());
-    let material = materials.add(StandardMaterial {
-        base_color: Color::srgba(0.4, 0.75, 0.85, 0.022),
-        unlit: true,
-        alpha_mode: AlphaMode::Add,
-        // Single wall only: half the layers, half the hard edges.
-        double_sided: false,
-        // Fog softens the far end so the shafts fade into the depths.
-        fog_enabled: true,
-        ..default()
+    let surface_y = TANK_HALF.y - 2.0;
+    let material = materials.add(GodrayMaterial {
+        tint: Color::srgb(0.4, 0.75, 0.85).to_linear().with_alpha(RAY_ALPHA),
+        rim_pow: RAY_RIM_POW,
+        bottom_y: surface_y - RAY_LENGTH,
+        soft_len: RAY_FADE,
     });
 
     let mut rng = rand::rng();
-    let surface_y = TANK_HALF.y - 2.0;
     for _ in 0..RAY_COUNT {
         let x = rng.random_range(-TANK_HALF.x * 0.85..TANK_HALF.x * 0.85);
         let z = rng.random_range(-TANK_HALF.z * 0.85..TANK_HALF.z * 0.85);
@@ -78,9 +111,9 @@ fn spawn_rays(
                 .with_scale(Vec3::new(RAY_RADIUS * 2.0, RAY_LENGTH, RAY_RADIUS * 2.0)),
             RaySway {
                 axis,
-                tilt: rng.random_range(0.06..0.16),
+                tilt: rng.random_range(0.02..0.06),
                 amp: rng.random_range(0.02..0.05),
-                speed: rng.random_range(0.2..0.5),
+                speed: rng.random_range(0.08..0.2),
                 phase: rng.random_range(0.0..core::f32::consts::TAU),
             },
         ));
@@ -103,7 +136,7 @@ pub fn sway_rays(time: Res<Time>, mut q: Query<(&RaySway, &mut Transform)>) {
     }
 }
 
-/// Two wave-grid planes under the surface line, counter-rotating.
+/// One wave-grid plane under the surface line, spinning slowly.
 fn spawn_ceiling(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
@@ -118,18 +151,16 @@ fn spawn_ceiling(
         ..default()
     });
 
-    for (scale, speed) in [(1.0, 0.016), (0.62, -0.023)] {
-        commands.spawn((
-            Mesh3d(mesh.clone()),
-            MeshMaterial3d(material.clone()),
-            Transform {
-                translation: Vec3::new(0.0, TANK_HALF.y - 2.0, 0.0),
-                scale: Vec3::splat(scale * 1.15),
-                ..default()
-            },
-            CeilingSpin { speed },
-        ));
-    }
+    commands.spawn((
+        Mesh3d(mesh),
+        MeshMaterial3d(material),
+        Transform {
+            translation: Vec3::new(0.0, TANK_HALF.y - 2.0, 0.0),
+            scale: Vec3::splat(1.15),
+            ..default()
+        },
+        CeilingSpin { speed: 0.016 },
+    ));
 }
 
 /// Slow opposed spin so the two wave patterns interfere and shimmer.
